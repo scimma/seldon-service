@@ -91,25 +91,33 @@ NIGHTLY_SUMMARY_DEFINITION = (
     "Per night (12:00 to 12:00 UTC, named by its start date): alerts taken "
     "in per broker, from the intake-lag record by publication night (by "
     "receipt night for an alert without a publication time); owed and "
-    "missed detections and, per head of each deployment that is not "
-    "retired, the owed detections due an outcome from it by how they ended, "
-    "as in the coverage report, by observation night; and per deployment "
-    "head, the median and 90th percentile (nearest rank) latency from "
-    "publication to a stored product, as in the latency report, for "
+    "missed detections and, per head of every deployment, retired ones "
+    "included, the owed detections due an outcome from it by how they ended, "
+    "as in the coverage report (a retired deployment is owed only detections "
+    "that became owed before it was retired), by observation night; and per "
+    "deployment head, the median and 90th percentile (nearest rank) latency "
+    "from publication to a stored product, as in the latency report, for "
     "products stored that night."
 )
 
 
-def coverage(from_night: date | None, to_night: date | None) -> dict[str, Any]:
+def coverage(
+    from_night: date | None,
+    to_night: date | None,
+    include_retired: bool = False,
+) -> dict[str, Any]:
     """Count owed detections by outcome, per night, deployment head, broker.
 
     Args:
         from_night: The first night, or ``None`` for no lower bound.
         to_night: The last night, inclusive, or ``None`` for no upper bound.
+        include_retired: Whether to count retired deployments' heads too.
+            A retired deployment is counted by the claims it made, and is
+            owed only detections that became owed before it was retired.
 
     Returns:
         The report: its definition, the TAI-UTC offset, and per night the
-        owed and missed detections per broker and in all, and per live
+        owed and missed detections per broker and in all, and per counted
         deployment head the due detections by outcome per broker and in all.
     """
     detections = Detection.objects.filter(state__in=COVERED_STATES)
@@ -145,11 +153,11 @@ def coverage(from_night: date | None, to_night: date | None) -> dict[str, Any]:
             lifecycle[night][broker][state] += 1
         lifecycle_all[night][state] += 1
 
-    outcomes = _outcomes_by_head(detections, found)
-    live = {
-        deployment.pk: deployment
-        for deployment in ModelDeployment.objects.filter(retired_at__isnull=True)
-    }
+    outcomes = _outcomes_by_head(detections, found, include_retired)
+    deployments = ModelDeployment.objects.all()
+    if not include_retired:
+        deployments = deployments.filter(retired_at__isnull=True)
+    counted = {deployment.pk: deployment for deployment in deployments}
     per_head: dict[date, dict[tuple[int, str], dict[str, Counter]]] = defaultdict(
         lambda: defaultdict(lambda: defaultdict(Counter))
     )
@@ -164,14 +172,14 @@ def coverage(from_night: date | None, to_night: date | None) -> dict[str, Any]:
             per_head_all[night][key][kind] += 1
 
     def order(key: tuple[int, str]) -> tuple[str, str, str]:
-        deployment = live[key[0]]
+        deployment = counted[key[0]]
         return deployment.package_name, deployment.package_version, key[1]
 
     nights = []
     for night in sorted(lifecycle_all):
         heads = []
         for key in sorted(per_head_all[night], key=order):
-            deployment = live[key[0]]
+            deployment = counted[key[0]]
             heads.append(
                 {
                     "package_name": deployment.package_name,
@@ -205,26 +213,35 @@ def coverage(from_night: date | None, to_night: date | None) -> dict[str, Any]:
 
 
 def _outcomes_by_head(
-    detections: QuerySet, found: dict[int, tuple[date, str, datetime | None]]
+    detections: QuerySet,
+    found: dict[int, tuple[date, str, datetime | None]],
+    include_retired: bool = False,
 ) -> dict[tuple[int, str], dict[int, str]]:
-    """Say how each owed detection stands with each live deployment head.
+    """Say how each owed detection stands with each counted deployment head.
 
     A detection is due a head's outcome when the deployment has a claim
     for it, or when the head's revision in effect when the detection
-    became owed is enabled and no worker has claimed it yet.
+    became owed is enabled and no worker has claimed it yet. A retired
+    deployment is owed only detections that became owed before it was
+    retired.
 
     Args:
         detections: The detections reported on, as a query.
         found: The delivered ones, as night, state and owed time.
+        include_retired: Whether to count retired deployments too; only
+            live ones otherwise.
 
     Returns:
         For each (deployment id, head), each due detection's id to
         ``products``, ``refusals``, ``failures``, or ``due``.
     """
     outcomes: dict[tuple[int, str], dict[int, str]] = defaultdict(dict)
-    claims = OutcomeClaim.objects.filter(
-        deployment__retired_at__isnull=True, detection__in=detections
-    ).values_list("deployment_id", "head", "detection_id", "state")
+    claims = OutcomeClaim.objects.filter(detection__in=detections)
+    revisions = HeadRevision.objects.all()
+    if not include_retired:
+        claims = claims.filter(deployment__retired_at__isnull=True)
+        revisions = revisions.filter(deployment__retired_at__isnull=True)
+    claims = claims.values_list("deployment_id", "head", "detection_id", "state")
     for deployment_id, head, detection_id, state in claims:
         if detection_id in found:
             outcomes[(deployment_id, head)][detection_id] = SETTLED.get(state, "due")
@@ -232,22 +249,25 @@ def _outcomes_by_head(
     timelines: dict[tuple[int, str], tuple[list[datetime], list[bool]]] = defaultdict(
         lambda: ([], [])
     )
-    revisions = (
-        HeadRevision.objects.filter(deployment__retired_at__isnull=True)
-        .order_by("deployment_id", "head", "effective_at", "pk")
-        .values_list("deployment_id", "head", "effective_at", "enabled")
-    )
-    for deployment_id, head, effective_at, enabled in revisions:
+    retired_at: dict[int, datetime | None] = {}
+    for deployment_id, head, effective_at, enabled, retired in revisions.order_by(
+        "deployment_id", "head", "effective_at", "pk"
+    ).values_list(
+        "deployment_id", "head", "effective_at", "enabled", "deployment__retired_at"
+    ):
         times, states = timelines[(deployment_id, head)]
         times.append(effective_at)
         states.append(enabled)
+        retired_at[deployment_id] = retired
     for key, (times, states) in timelines.items():
         claimed = outcomes[key]
+        retired = retired_at[key[0]]
         for detection_id, (_, state, owed_at) in found.items():
             if (
                 state != Detection.State.OWED
                 or owed_at is None
                 or detection_id in claimed
+                or (retired is not None and owed_at >= retired)
             ):
                 continue
             in_effect = bisect_right(times, owed_at) - 1
@@ -655,8 +675,9 @@ def nightly_summary(from_night: date, to_night: date) -> dict[str, Any]:
 
     Returns:
         The definition, the range, and per night the alerts taken in per
-        broker and in all, the owed and missed detections, each live
-        deployment head's due detections by outcome, and each deployment
+        broker and in all, the owed and missed detections, each deployment
+        head's due detections by outcome (retired deployments included,
+        labeled by package name and version), and each deployment
         head's product latency median and 90th percentile.
 
     Raises:
@@ -670,7 +691,8 @@ def nightly_summary(from_night: date, to_night: date) -> dict[str, Any]:
     ).values_list("night", "broker", "count"):
         alerts[night][broker] += count
     covered = {
-        night["night"]: night for night in coverage(from_night, to_night)["nights"]
+        night["night"]: night
+        for night in coverage(from_night, to_night, include_retired=True)["nights"]
     }
 
     nights = []

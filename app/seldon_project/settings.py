@@ -1,11 +1,14 @@
 """Django settings for the SELDON service.
 
-Framework settings only. The service's own settings are ``SELDON_``-prefixed
-pydantic settings under ``seldon.config``.
+Framework settings, plus the read API's request budget, which the API's
+guard reads per request. The service's other settings are
+``SELDON_``-prefixed pydantic settings under ``seldon.config``.
 """
 
 import os
 from pathlib import Path
+
+from django.core.exceptions import ImproperlyConfigured
 
 
 def resolve_app_version() -> str:
@@ -80,3 +83,31 @@ LOGGING = {
         },
     },
 }
+
+
+def resolve_api_budget() -> float:
+    """Resolve the read API's per-request time budget from the environment.
+
+    It bounds both each database statement (Postgres's ``statement_timeout``)
+    and the request's wall-clock time.
+
+    Returns:
+        ``SELDON_API_REQUEST_BUDGET_SECONDS``, or 5 seconds when unset or
+        empty.
+
+    Raises:
+        ImproperlyConfigured: If the value is not a positive number.
+    """
+    text = os.environ.get("SELDON_API_REQUEST_BUDGET_SECONDS") or "5"
+    try:
+        budget = float(text)
+    except ValueError:
+        budget = 0.0
+    if not budget > 0 or budget == float("inf"):
+        raise ImproperlyConfigured(
+            "SELDON_API_REQUEST_BUDGET_SECONDS must be a positive number of seconds"
+        )
+    return budget
+
+
+API_REQUEST_BUDGET_SECONDS = resolve_api_budget()

@@ -10,8 +10,14 @@ from datetime import date
 
 from django.test import TestCase
 
-from seldon.models import Detection, IntakeLagCount, RubinObject
-from seldon.read.nights import nightly_summary
+from seldon.models import (
+    Detection,
+    HeadRevision,
+    IntakeLagCount,
+    ModelDeployment,
+    RubinObject,
+)
+from seldon.read.nights import coverage, nightly_summary
 from seldon.tests.test_alert_report import (
     CLASSES,
     REFERENCE,
@@ -158,3 +164,76 @@ class NightlySummaryTests(TestCase):
         """A first night after the last is refused."""
         with self.assertRaises(ValueError):
             nightly_summary(N13, N12)
+
+
+class RetiredDeploymentSummaryTests(TestCase):
+    """Nights whose outcomes belong to a deployment retired since."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Release 2.0.0 forecast the night of 13 November, then was retired.
+
+        2.0.0 stored a product for detection 81 and a refusal for 82 and was
+        retired on 20 November, when 2.0.1's head was enabled. Detection 83,
+        observed the same night, became owed only on 21 November, so it is
+        due from 2.0.1 and not from the retired 2.0.0.
+        """
+        retired = make_deployment("2.0.0")
+        current = make_deployment("2.0.1")
+        obj = RubinObject.objects.create(dia_object_id=8008)
+        received = at("2026-11-13 14:00:00")
+        forecast = make_detection(obj, 81, at("2026-11-13 13:00:00"))
+        refused = make_detection(obj, 82, at("2026-11-13 13:10:00"))
+        late = make_detection(obj, 83, at("2026-11-13 13:20:00"))
+        Detection.objects.filter(pk=late.pk).update(owed_at=at("2026-11-21 00:00:00"))
+        for detection in (forecast, refused, late):
+            make_delivery(detection, "fink", received, received)
+        make_outcome(forecast, retired, CLASSES, "product", received)
+        make_outcome(refused, retired, CLASSES, "refusal", received)
+        cutover = at("2026-11-20 00:00:00")
+        HeadRevision.objects.create(
+            deployment=current, head=CLASSES, effective_at=cutover, enabled=True
+        )
+        ModelDeployment.objects.filter(pk=retired.pk).update(retired_at=cutover)
+
+    def test_retired_deployment_outcomes_are_counted_under_its_label(self) -> None:
+        """The night shows 2.0.0's product and refusal, labeled 2.0.0, and
+        the detection owed after its retirement as due from 2.0.1 only."""
+        (night,) = nightly_summary(N13, N13)["nights"]
+
+        self.assertEqual(
+            night["heads"],
+            [
+                {
+                    "package_name": REFERENCE,
+                    "package_version": "2.0.0",
+                    "head": CLASSES,
+                    "detections": 2,
+                    "products": 1,
+                    "refusals": 1,
+                    "failures": 0,
+                    "due": 0,
+                    "share": 1.0,
+                },
+                {
+                    "package_name": REFERENCE,
+                    "package_version": "2.0.1",
+                    "head": CLASSES,
+                    "detections": 1,
+                    "products": 0,
+                    "refusals": 0,
+                    "failures": 0,
+                    "due": 1,
+                    "share": 0.0,
+                },
+            ],
+        )
+
+    def test_coverage_report_still_leaves_retired_deployments_out(self) -> None:
+        """The coverage report lists only the live 2.0.1 head."""
+        (night,) = coverage(N13, N13)["nights"]
+
+        self.assertEqual(
+            [(head["package_version"], head["head"]) for head in night["heads"]],
+            [("2.0.1", CLASSES)],
+        )

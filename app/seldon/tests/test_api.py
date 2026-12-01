@@ -1,0 +1,388 @@
+"""Tests for the read-only JSON API under ``/api/v0/``.
+
+They build records with the helpers of the ``alert_report`` and comparison
+tests and call the API through Django's test client. These need the compose
+``db`` service; run them with ``run/seldonctl slim_dev test``.
+"""
+
+from datetime import UTC, date, datetime
+from typing import Any
+from unittest import mock
+
+from django.db import DatabaseError, OperationalError, connection, connections
+from django.http import HttpResponse
+from django.test import TestCase, override_settings
+
+from seldon.api.guard import run_guarded
+from seldon.models import IntakeLagCount, LightCurvePoint, RubinObject
+from seldon.tests.test_alert_report import (
+    CLASSES,
+    FLUX,
+    REFERENCE,
+    at,
+    make_delivery,
+    make_deployment,
+    make_detection,
+    make_outcome,
+)
+from seldon.tests.test_read_comparison import make_forecast, observe
+from seldon.tests.test_read_objects import FLUX_PAYLOAD
+
+#: A real-sized ``diaObjectId``, above what a JavaScript number holds exactly.
+BIG_ID = 170019696011640884
+
+#: The night the fixtures' outcomes were stored on.
+N13 = date(2026, 11, 13)
+
+
+def get(client: Any, path: str, **params: str) -> HttpResponse:
+    """Request an API path.
+
+    Args:
+        client: The test client.
+        path: The path below ``/api/v0/``.
+        **params: Query parameters.
+
+    Returns:
+        The response.
+    """
+    return client.get(f"/api/v0/{path}", params)
+
+
+class ApiTestCase(TestCase):
+    """Records the API reads, shared by its tests."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """An object forecast by two deployments, and one night's intake.
+
+        Object ``BIG_ID`` has two detections on the night of 13 November:
+        1.0.0's flux head gives the first a product and refuses the second,
+        and 2.0.0's classification head gives the first class
+        probabilities. It has two light-curve points in g. Object 2002 has
+        only a refusal, stored on 1 November. Intake took in four Fink
+        alerts and one Lasair alert on the night of 13 November.
+        """
+        obj = RubinObject.objects.create(dia_object_id=BIG_ID)
+        first = make_detection(obj, 11, at("2026-11-13 13:00:00"))
+        second = make_detection(obj, 12, at("2026-11-13 14:00:00"))
+        received = at("2026-11-13 15:00:00")
+        for detection in (first, second):
+            make_delivery(detection, "fink", received, received)
+        old = make_deployment("1.0.0")
+        new = make_deployment("2.0.0")
+        make_outcome(first, old, FLUX, "product", received, payload=FLUX_PAYLOAD)
+        make_outcome(second, old, FLUX, "refusal", received)
+        make_outcome(first, new, CLASSES, "product", received)
+        for mjd, flux in ((61000.0, 10.0), (61001.0, 12.0)):
+            LightCurvePoint.objects.create(
+                dia_object_id=BIG_ID,
+                observed_mjd=mjd,
+                band="g",
+                flux=flux,
+                flux_err=1.0,
+            )
+        older = RubinObject.objects.create(dia_object_id=2002)
+        refused = make_detection(older, 21, at("2026-11-01 13:00:00"))
+        make_outcome(refused, old, FLUX, "refusal", at("2026-11-01 14:00:00"))
+        for broker, count in (("fink", 4), ("lasair", 1)):
+            IntakeLagCount.objects.create(
+                broker=broker, night=N13, lag_seconds=5, count=count
+            )
+
+
+class ObjectEndpointTests(ApiTestCase):
+    """``objects`` and ``objects/<dia_object_id>``."""
+
+    def test_known_object_gives_light_curve_and_labeled_outcomes(self) -> None:
+        """The detail carries the light curve, one series per deployment
+        head labeled with its release, and the unstable label; identifiers
+        come as decimal strings."""
+        response = get(self.client, f"objects/{BIG_ID}")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/json")
+        body = response.json()
+        self.assertEqual(body["api_status"], "unstable")
+        self.assertEqual(body["dia_object_id"], str(BIG_ID))
+        self.assertEqual(
+            [(p["observed_mjd"], p["flux"]) for p in body["light_curve"]["points"]],
+            [(61000.0, 10.0), (61001.0, 12.0)],
+        )
+        self.assertEqual(
+            [(s["deployment"], s["head"]) for s in body["series"]],
+            [(f"{REFERENCE} 1.0.0", FLUX), (f"{REFERENCE} 2.0.0", CLASSES)],
+        )
+        flux_outcomes = body["series"][0]["outcomes"]
+        self.assertEqual(
+            [(o["dia_source_id"], o["kind"]) for o in flux_outcomes],
+            [("11", "product"), ("12", "refusal")],
+        )
+        self.assertEqual(flux_outcomes[0]["flux_series"]["flux"], [100.0, 200.0])
+
+    def test_unknown_object_is_not_found(self) -> None:
+        """An object never received gives 404 ``object_not_found``."""
+        response = get(self.client, "objects/999")
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(
+            response.json()["error"]["code"],
+            "object_not_found",
+        )
+        self.assertEqual(response.json()["api_status"], "unstable")
+
+    def test_object_id_that_is_not_a_number_is_a_bad_parameter(self) -> None:
+        """A path id that is not a decimal integer gives 400."""
+        response = get(self.client, "objects/abc")
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["error"]["code"], "invalid_parameter")
+
+    def test_recent_list_pages_with_a_total(self) -> None:
+        """The list over the night of 13 November finds the one object
+        forecast then, not the one refused on 1 November."""
+        body = get(
+            self.client,
+            "objects",
+            from_night="2026-11-13",
+            to_night="2026-11-13",
+            limit="1",
+        ).json()
+
+        self.assertEqual(body["api_status"], "unstable")
+        self.assertEqual((body["limit"], body["offset"], body["total"]), (1, 0, 1))
+        self.assertEqual(
+            [o["dia_object_id"] for o in body["objects"]],
+            [str(BIG_ID)],
+        )
+
+    def test_limit_over_200_is_lowered_to_200(self) -> None:
+        """``limit=1000`` is served as a page of 200."""
+        body = get(
+            self.client,
+            "objects",
+            from_night="2026-11-13",
+            to_night="2026-11-13",
+            limit="1000",
+        ).json()
+
+        self.assertEqual(body["limit"], 200)
+
+    def test_default_list_covers_the_last_three_nights(self) -> None:
+        """At 08:00 UTC on 16 November the current night is 15 November,
+        so the default list runs from 13 to 15 November, 50 per page."""
+        with mock.patch(
+            "seldon.api.views.timezone.now",
+            return_value=datetime(2026, 11, 16, 8, tzinfo=UTC),
+        ):
+            body = get(self.client, "objects").json()
+
+        self.assertEqual(
+            (body["from_night"], body["to_night"]), ("2026-11-13", "2026-11-15")
+        )
+        self.assertEqual((body["limit"], body["total"]), (50, 1))
+
+    def test_search_covers_all_history(self) -> None:
+        """Searching for the object refused on 1 November finds it with its
+        counts, outside the default nights."""
+        body = get(self.client, "objects", dia_object_id="2002").json()
+
+        self.assertEqual(body["total"], 1)
+        (found,) = body["objects"]
+        self.assertEqual(found["dia_object_id"], "2002")
+        self.assertEqual((found["products"], found["refusals"]), (0, 1))
+        self.assertEqual(found["latest_outcome_night"], "2026-11-01")
+
+    def test_search_for_an_unknown_object_finds_nothing(self) -> None:
+        """An id never received gives an empty result, not an error."""
+        body = get(self.client, "objects", dia_object_id="999").json()
+
+        self.assertEqual((body["total"], body["objects"]), (0, []))
+
+    def test_received_object_without_outcomes_is_found(self) -> None:
+        """An object with no settled outcome yet is found, with zero counts
+        and no newest outcome."""
+        RubinObject.objects.create(dia_object_id=3003)
+
+        (found,) = get(self.client, "objects", dia_object_id="3003").json()["objects"]
+
+        self.assertIsNone(found["latest_outcome_at"])
+        self.assertEqual(found["products"], 0)
+
+
+class NightEndpointTests(ApiTestCase):
+    """``nights`` and ``nights/<date>``."""
+
+    def test_summary_figure_equals_the_single_night_figure(self) -> None:
+        """Every figure the summary gives for 13 November, alerts per broker
+        among them, is what ``nights/2026-11-13`` returns."""
+        summary = get(
+            self.client, "nights", from_night="2026-11-12", to_night="2026-11-14"
+        ).json()
+        single = get(self.client, "nights/2026-11-13").json()
+
+        (listed,) = [n for n in summary["nights"] if n["night"] == "2026-11-13"]
+        self.assertEqual(
+            listed["alerts"], {"brokers": {"fink": 4, "lasair": 1}, "all": 5}
+        )
+        self.assertEqual(single["alerts"], listed["alerts"])
+        self.assertEqual(
+            {k: v for k, v in single.items() if k not in ("api_status", "definition")},
+            listed,
+        )
+
+    def test_sixty_night_range_is_too_large(self) -> None:
+        """1 September to 30 October is 60 nights, over the 31 allowed."""
+        response = get(
+            self.client, "nights", from_night="2026-09-01", to_night="2026-10-30"
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["error"]["code"], "range_too_large")
+
+    def test_thirty_one_nights_are_allowed(self) -> None:
+        """1 to 31 October is exactly the largest range."""
+        response = get(
+            self.client, "nights", from_night="2026-10-01", to_night="2026-10-31"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json()["nights"]), 31)
+
+    def test_default_summary_covers_the_last_fourteen_nights(self) -> None:
+        """At 08:00 UTC on 16 November the summary runs 2 to 15 November."""
+        with mock.patch(
+            "seldon.api.views.timezone.now",
+            return_value=datetime(2026, 11, 16, 8, tzinfo=UTC),
+        ):
+            body = get(self.client, "nights").json()
+
+        self.assertEqual(
+            (body["from_night"], body["to_night"]), ("2026-11-02", "2026-11-15")
+        )
+
+    def test_bad_dates_are_bad_parameters(self) -> None:
+        """An unreadable date, an impossible one, and a reversed range each
+        give 400 ``invalid_parameter``."""
+        for path, params in (
+            ("nights", {"from_night": "13/11/2026"}),
+            ("nights/2026-02-30", {}),
+            ("nights", {"from_night": "2026-11-14", "to_night": "2026-11-13"}),
+        ):
+            with self.subTest(path=path, params=params):
+                response = get(self.client, path, **params)
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()["error"]["code"], "invalid_parameter")
+
+
+class ComparisonEndpointTests(TestCase):
+    """``comparison``."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """A flux forecast from a packet ending at MJD 61000 (the night of
+        20 November 2025) and two later measurements inside its grid."""
+        deployment = make_deployment("1.0.0")
+        make_forecast(
+            9009,
+            91,
+            deployment,
+            61000.0,
+            [61001.0, 61003.0],
+            [100.0, 100.0],
+            [10.0, 10.0],
+        )
+        observe(9009, 61001.5, 130.0)
+        observe(9009, 61002.0, 110.0)
+
+    def test_rows_are_paged_and_histograms_are_whole(self) -> None:
+        """With ``limit=1`` the largest residual is the one row given, the
+        total is 2, and the g histogram counts both."""
+        body = get(
+            self.client,
+            "comparison",
+            from_night="2025-11-15",
+            to_night="2025-11-25",
+            limit="1",
+        ).json()
+
+        self.assertEqual(body["api_status"], "unstable")
+        self.assertEqual(body["total"], 2)
+        (row,) = body["rows"]
+        self.assertEqual(row["dia_object_id"], "9009")
+        self.assertAlmostEqual(row["residual"], 3.0)
+        (histogram,) = body["histograms"]
+        self.assertEqual(histogram["band"], "g")
+        self.assertEqual(histogram["count"], 2)
+
+    def test_default_comparison_covers_the_last_thirty_nights(self) -> None:
+        """At 08:00 UTC on 16 November the comparison runs from 17 October."""
+        with mock.patch(
+            "seldon.api.views.timezone.now",
+            return_value=datetime(2026, 11, 16, 8, tzinfo=UTC),
+        ):
+            body = get(self.client, "comparison").json()
+
+        self.assertEqual(
+            (body["from_night"], body["to_night"]), ("2026-10-17", "2026-11-15")
+        )
+
+
+class GuardTests(ApiTestCase):
+    """Read-only transactions, the time budget, and the error shape."""
+
+    def test_post_is_not_allowed(self) -> None:
+        """A POST to an API route gives 405 in the error shape."""
+        response = self.client.post("/api/v0/objects")
+
+        self.assertEqual(response.status_code, 405)
+        self.assertEqual(response["Allow"], "GET, HEAD")
+        body = response.json()
+        self.assertEqual(body["api_status"], "unstable")
+        self.assertEqual(body["error"]["code"], "method_not_allowed")
+
+    def test_write_inside_the_guard_fails(self) -> None:
+        """The guard's transaction is read-only, so Postgres refuses an
+        insert and nothing is stored."""
+        with self.assertRaises(DatabaseError):
+            run_guarded(lambda: RubinObject.objects.create(dia_object_id=4242))
+
+        self.assertFalse(RubinObject.objects.filter(dia_object_id=4242).exists())
+
+    @override_settings(API_REQUEST_BUDGET_SECONDS=0.2)
+    def test_statement_cancelled_by_the_timeout_is_too_expensive(self) -> None:
+        """A query that outruns a 0.2-second budget is cancelled by Postgres
+        and gives 400 ``query_too_expensive``."""
+
+        def slow(*args: Any) -> None:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_sleep(2)")
+
+        with mock.patch("seldon.api.views.nightly_summary", side_effect=slow):
+            response = get(self.client, "nights")
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["error"]["code"], "query_too_expensive")
+
+    def test_unreachable_database_gives_503(self) -> None:
+        """When the database cannot be reached the API gives 503
+        ``service_unavailable`` with ``Retry-After``."""
+        with mock.patch.object(
+            connections["default"],
+            "ensure_connection",
+            side_effect=OperationalError("connection refused"),
+        ):
+            response = get(self.client, f"objects/{BIG_ID}")
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response["Retry-After"], "30")
+        body = response.json()
+        self.assertEqual(body["error"]["code"], "service_unavailable")
+        self.assertNotIn("connection refused", body["error"]["message"])
+
+    def test_unknown_path_is_not_found_in_the_error_shape(self) -> None:
+        """A path under the API that names no endpoint gives a JSON 404."""
+        response = get(self.client, "nonesuch")
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["error"]["code"], "not_found")

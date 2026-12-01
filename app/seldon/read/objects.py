@@ -359,6 +359,60 @@ def recent_objects(
         raise ValueError("limit and offset must not be negative")
     start = night_start(from_night)
     end = night_start(to_night + timedelta(days=1))
+    found = _outcome_counts(stored_at__gte=start, stored_at__lt=end)
+    ordered = sorted(found.items(), key=lambda item: (item[1]["latest"], item[0]))
+    ordered.reverse()
+    return {
+        "from_night": from_night.isoformat(),
+        "to_night": to_night.isoformat(),
+        "limit": limit,
+        "offset": offset,
+        "total": len(ordered),
+        "objects": [
+            _listed(dia_object_id, entry)
+            for dia_object_id, entry in ordered[offset : offset + limit]
+        ],
+    }
+
+
+def search_objects(dia_object_id: int) -> dict[str, Any]:
+    """Find a received object by its ``diaObjectId``, over all history.
+
+    An object that was received but has no settled outcome yet is still
+    found, with zero counts and no newest outcome.
+
+    Args:
+        dia_object_id: Rubin's ``diaObjectId``.
+
+    Returns:
+        The ``diaObjectId`` searched for, the total found (0 or 1), and the
+        object in the same form ``recent_objects`` lists it, its counts
+        taken over all history.
+    """
+    objects = []
+    if RubinObject.objects.filter(dia_object_id=dia_object_id).exists():
+        found = _outcome_counts(
+            claim__detection__rubin_object__dia_object_id=dia_object_id
+        )
+        entry = found.get(
+            dia_object_id,
+            {"latest": None, "products": 0, "refusals": 0, "failures": 0},
+        )
+        objects.append(_listed(dia_object_id, entry))
+    return {"dia_object_id": dia_object_id, "total": len(objects), "objects": objects}
+
+
+def _outcome_counts(**filters: Any) -> dict[int, dict[str, Any]]:
+    """Count settled outcomes per object.
+
+    Args:
+        **filters: Lookups every product, refusal and failure counted must
+            match.
+
+    Returns:
+        For each object with a matching outcome, its newest outcome's
+        stored time and how many products, refusals and failures match.
+    """
     found: dict[int, dict[str, Any]] = {}
     for model, counted in (
         (Product, "products"),
@@ -366,7 +420,7 @@ def recent_objects(
         (ProductFailure, "failures"),
     ):
         rows = (
-            model.objects.filter(stored_at__gte=start, stored_at__lt=end)
+            model.objects.filter(**filters)
             .values("claim__detection__rubin_object__dia_object_id")
             .annotate(latest=Max("stored_at"), count=Count("pk"))
             .values_list(
@@ -380,23 +434,28 @@ def recent_objects(
             )
             entry["latest"] = max(entry["latest"], latest)
             entry[counted] = count
-    ordered = sorted(found.items(), key=lambda item: (item[1]["latest"], item[0]))
-    ordered.reverse()
+    return found
+
+
+def _listed(dia_object_id: int, entry: dict[str, Any]) -> dict[str, Any]:
+    """Describe one object as object lists show it.
+
+    Args:
+        dia_object_id: Rubin's ``diaObjectId``.
+        entry: Its newest outcome time (or ``None``) and outcome counts.
+
+    Returns:
+        The ``diaObjectId``, newest outcome time and night (``None`` when
+        it has none), and the product, refusal and failure counts.
+    """
+    latest = entry["latest"]
     return {
-        "from_night": from_night.isoformat(),
-        "to_night": to_night.isoformat(),
-        "limit": limit,
-        "offset": offset,
-        "total": len(ordered),
-        "objects": [
-            {
-                "dia_object_id": dia_object_id,
-                "latest_outcome_at": iso(entry["latest"]),
-                "latest_outcome_night": night_of(entry["latest"]).isoformat(),
-                "products": entry["products"],
-                "refusals": entry["refusals"],
-                "failures": entry["failures"],
-            }
-            for dia_object_id, entry in ordered[offset : offset + limit]
-        ],
+        "dia_object_id": dia_object_id,
+        "latest_outcome_at": iso(latest),
+        "latest_outcome_night": (
+            None if latest is None else night_of(latest).isoformat()
+        ),
+        "products": entry["products"],
+        "refusals": entry["refusals"],
+        "failures": entry["failures"],
     }
