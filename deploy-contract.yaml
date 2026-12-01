@@ -1,0 +1,128 @@
+# Deploy env-var contract for seldon-service.
+#
+# Source of truth for the environment variables each deployed workload must
+# receive, derived from app/seldon_project/settings.py, the settings classes
+# under app/seldon/config/, the entrypoints under app/entrypoints/, and the
+# serve_metrics command.
+#
+# Consumed by the env-contract CI in the ncsa-caps-rse/seldon-k8s-gitops repo
+# (helm template -> compare delivered env keys against this contract).
+#
+# Fields per var:
+#   source: plain | secret
+#   secret: <secret name>     (only when source: secret)
+#   components: workloads that MUST receive the var
+#                (web, metrics, consumer, forecaster)
+#
+# Variables with sound defaults in code (batch sizes, poll intervals, the
+# Lasair topic, and similar) may still be set in values; the contract lists
+# only what a deployment must supply.
+
+version: 1
+
+vars:
+  # --- Django / app core ---
+  - name: SECRET_KEY
+    source: secret
+    secret: django
+    components: [web, metrics, consumer, forecaster]
+  - name: DJANGO_ALLOWED_HOSTS
+    source: plain
+    components: [web]
+  - name: DJANGO_DEBUG
+    source: plain
+    components: [web]
+  - name: APP_VERSION
+    source: plain
+    components: [web, metrics, consumer, forecaster]
+  - name: SELDON_LOG_LEVEL
+    source: plain
+    components: [web, metrics, consumer, forecaster]
+
+  # --- Database ---
+  - name: DATABASE_HOST
+    source: plain
+    components: [web, metrics, consumer, forecaster]
+  - name: DATABASE_PORT
+    source: plain
+    components: [web, metrics, consumer, forecaster]
+  - name: DATABASE_NAME
+    source: plain
+    components: [web, metrics, consumer, forecaster]
+  - name: DATABASE_USER
+    source: plain
+    components: [web, metrics, consumer, forecaster]
+  - name: DATABASE_PASSWORD
+    source: secret
+    secret: database
+    components: [web, metrics, consumer, forecaster]
+
+  # --- Web server and metrics ---
+  - name: WEB_APP_PORT
+    source: plain
+    components: [web]
+  - name: GUNICORN_WORKERS
+    source: plain
+    components: [web]
+  - name: SELDON_METRICS_PORT
+    source: plain
+    components: [metrics]
+
+  # --- Intake night window (the consumer's silence check and the metrics
+  # sidecar's night gauge must agree) ---
+  - name: SELDON_INTAKE_NIGHT_START_UTC_HOUR
+    source: plain
+    components: [metrics, consumer]
+  - name: SELDON_INTAKE_NIGHT_END_UTC_HOUR
+    source: plain
+    components: [metrics, consumer]
+
+  # --- Brokers ---
+  - name: SELDON_FINK_ENABLED
+    source: plain
+    components: [consumer]
+  - name: SELDON_FINK_BOOTSTRAP_SERVERS
+    source: secret
+    secret: fink
+    components: [consumer]
+  - name: SELDON_FINK_GROUP_ID
+    source: secret
+    secret: fink
+    components: [consumer]
+  - name: SELDON_FINK_USERNAME
+    source: secret
+    secret: fink
+    components: [consumer]
+  - name: SELDON_LASAIR_ENABLED
+    source: plain
+    components: [consumer]
+  - name: SELDON_LASAIR_GROUP_ID
+    source: secret
+    secret: lasair
+    components: [consumer]
+  - name: SELDON_BABAMUL_ENABLED
+    source: plain
+    components: [consumer]
+  - name: SELDON_BABAMUL_GROUP_ID
+    source: secret
+    secret: babamul
+    components: [consumer]
+  - name: SELDON_BABAMUL_USERNAME
+    source: secret
+    secret: babamul
+    components: [consumer]
+  - name: SELDON_BABAMUL_PASSWORD
+    source: secret
+    secret: babamul
+    components: [consumer]
+
+  # --- Forecaster ---
+  - name: SELDON_WORKER_PACKAGE
+    source: plain
+    components: [forecaster]
+  - name: SELDON_TORCH_THREADS
+    source: plain
+    components: [forecaster]
+  - name: OMP_NUM_THREADS
+    source: plain
+    components: [forecaster]

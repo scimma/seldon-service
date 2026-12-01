@@ -1,0 +1,88 @@
+name: Build and publish images
+
+# Builds the service image and the reference forecaster image and publishes
+# both to the GitLab Container Registry on semver release tags. The images are
+# deployed by the ncsa-caps-rse/seldon-k8s-gitops Helm chart, which pins a
+# released version in its values overlay.
+#
+# Why GitLab and not GHCR: the scimma GitHub org denies the Actions GITHUB_TOKEN
+# from pushing org packages and forbids public GHCR packages. The images are
+# PUBLIC packages in the gitops project's GitLab registry, so the Jetstream2
+# cluster pulls them anonymously, with no pull secret.
+#
+# Required GitHub Actions secrets (see docs/guides/releasing.md):
+#   GITLAB_REGISTRY_USER    the deploy token username
+#   GITLAB_REGISTRY_TOKEN   a GitLab deploy token scoped write_registry on
+#                           ncsa-caps-rse/seldon-k8s-gitops
+#   SELDON_CORE_READ_TOKEN  a fine-grained GitHub token with read-only Contents
+#                           access to skai-institute/Transient-Foundation-Model
+#                           alone; the forecaster build installs seldon_core
+#                           from that private repository
+
+on:
+  push:
+    tags:
+      - "v*.*.*"          # e.g. v0.3.0 -> image tags 0.3.0, 0.3, sha-<short>
+  workflow_dispatch: {}   # manual run; produces a sha-<shortsha> tag only
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY_PATH: registry.gitlab.com/ncsa-caps-rse/seldon-k8s-gitops
+
+jobs:
+  build-push:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The web, API, consumer, and metrics processes: no model, no torch.
+          - image: service
+            target: service
+          # The reference model package's forecaster: torch, seldon_core, and
+          # the checkpoint, built with the private-repository token.
+          - image: forecaster-reference
+            target: worker
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Log in to the GitLab registry
+        uses: docker/login-action@v3
+        with:
+          registry: registry.gitlab.com
+          username: ${{ secrets.GITLAB_REGISTRY_USER }}
+          password: ${{ secrets.GITLAB_REGISTRY_TOKEN }}
+
+      - name: Derive image tags and labels
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY_PATH }}/${{ matrix.image }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          # Matches run/seldonctl: the build context is app/, and the model
+          # packages arrive through the named "packages" context.
+          context: app
+          file: app/Dockerfile
+          target: ${{ matrix.target }}
+          build-contexts: packages=packages
+          # Only the worker target mounts this secret; the service target
+          # never reads it. BuildKit keeps it out of layers and logs.
+          secrets: |
+            gh_token=${{ secrets.SELDON_CORE_READ_TOKEN }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

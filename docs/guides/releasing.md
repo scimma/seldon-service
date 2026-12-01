@@ -1,0 +1,82 @@
+# Releasing seldon-service
+
+A release is a `v*.*.*` tag on `main`. The tag runs
+`.github/workflows/build-image.yml`, which builds two images and pushes them,
+public, to the GitLab registry of `ncsa-caps-rse/seldon-k8s-gitops`:
+
+| Image | Dockerfile target | Runs |
+|---|---|---|
+| `registry.gitlab.com/ncsa-caps-rse/seldon-k8s-gitops/service` | `service` | web pages and API, consumer, metrics sidecar |
+| `registry.gitlab.com/ncsa-caps-rse/seldon-k8s-gitops/forecaster-reference` | `worker` | the reference model's forecaster |
+
+Each gets the tags `<major>.<minor>.<patch>`, `<major>.<minor>`, and
+`sha-<short sha>`. Deploying a release is a separate, reviewed change to the
+gitops repository's `values-dev.yaml`; see that repository's
+`docs/releasing.md`.
+
+## One-time setup: the three Actions secrets
+
+The workflow needs three repository secrets on `scimma/seldon-service`. Setting
+them needs admin rights on the repository.
+
+1. **GitLab deploy token.** In GitLab, open `ncsa-caps-rse/seldon-k8s-gitops`,
+   then Settings > Repository > Deploy tokens > Add token. Name it
+   `seldon-service-ci`, leave the expiry empty or set one you will track, and
+   tick only `write_registry`. Copy the username and the token shown once.
+2. **seldon_core read token.** In GitHub, open Settings > Developer settings >
+   Fine-grained tokens > Generate new token. Resource owner:
+   `skai-institute`. Repository access: only
+   `skai-institute/Transient-Foundation-Model`. Permissions: Contents,
+   read-only, and nothing else. An organization may require an owner to
+   approve the token before it works.
+3. **Store them.** From a checkout of `scimma/seldon-service`, with `gh` logged
+   in as an account with admin rights on it:
+
+   ```console
+   $ gh secret set GITLAB_REGISTRY_USER --repo scimma/seldon-service
+   ? Paste your secret: ****
+   ✓ Set Actions secret GITLAB_REGISTRY_USER for scimma/seldon-service
+   $ gh secret set GITLAB_REGISTRY_TOKEN --repo scimma/seldon-service
+   $ gh secret set SELDON_CORE_READ_TOKEN --repo scimma/seldon-service
+   $ gh secret list --repo scimma/seldon-service
+   GITLAB_REGISTRY_TOKEN   ...
+   GITLAB_REGISTRY_USER    ...
+   SELDON_CORE_READ_TOKEN  ...
+   ```
+
+   `gh secret set` reads the value from the prompt, so it never lands in your
+   shell history.
+
+The gitops project must be public: the GitLab registry inherits the project's
+visibility, and the cluster pulls anonymously.
+
+Before the first push, try the workflow without a tag: Actions >
+"Build and publish images" > Run workflow on `main`. It publishes
+`sha-<short sha>` tags only. Check that both images pull without logging in:
+
+```console
+$ docker logout registry.gitlab.com
+$ docker pull registry.gitlab.com/ncsa-caps-rse/seldon-k8s-gitops/service:sha-<short sha>
+... Status: Downloaded newer image ...
+```
+
+## Cutting a release
+
+1. On `main`, move the `[Unreleased]` entries in `CHANGELOG.md` under a new
+   `## [<version>] - <YYYY-MM-DD>` heading, and merge that change.
+2. Tag the merge commit and push the tag:
+
+   ```console
+   $ cd seldon-service
+   $ git switch main && git pull --ff-only upstream main
+   $ git tag -a v<version> -m "v<version>"
+   $ git push upstream v<version>
+   ```
+
+3. Watch the workflow: `gh run list --repo scimma/seldon-service --workflow
+   build-image.yml --limit 1`. Both matrix jobs must finish green.
+4. Pull each image by its new tag, as above, to confirm it is public.
+
+A release that changes a model package's version needs its heads enabled
+after the new forecaster first registers (`model_heads enable`); the gitops
+repository's release runbook covers that step.
