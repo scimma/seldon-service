@@ -23,12 +23,16 @@ from pathlib import Path
 
 from django.conf import settings
 from django.test import SimpleTestCase
-from seldon_model_contract import registered_names
+from seldon_model_contract import load_package, registered_names
 
 PINNED_TORCH = "2.9.0+cpu"
 IMAGE_TARGET = os.environ.get("SELDON_IMAGE_TARGET")
 REFERENCE_DISTRIBUTION = "seldon-reference-model"
 REFERENCE = "seldon-reference"
+#: The release this tree builds, and the heads it declares. 2.0.1 repackages
+#: the 2.0.0 checkpoint unchanged, so its heads must stay the same.
+REFERENCE_VERSION = "2.0.1"
+REFERENCE_HEADS = {"flux_forecast", "classification", "basis_parameters"}
 
 
 def reference_installed() -> bool:
@@ -143,6 +147,13 @@ class ReferencePackageImageTests(SimpleTestCase):
     def test_reference_package_is_discoverable(self) -> None:
         """Its entry point is registered under the name workers load."""
         self.assertIn(REFERENCE, registered_names())
+
+    def test_declares_this_release_and_its_heads(self) -> None:
+        """The installed package registers as this release with the same heads."""
+        declaration = load_package(REFERENCE).describe()
+
+        self.assertEqual(declaration.package_version, REFERENCE_VERSION)
+        self.assertEqual({head.name for head in declaration.heads}, REFERENCE_HEADS)
 
     def test_threads_are_pinned_by_the_package(self) -> None:
         """Loading the model sets torch's pool to ``SELDON_TORCH_THREADS``,

@@ -184,6 +184,12 @@ class OutcomeGaugeTests(TestCase):
         value = scrape().get_sample_value("seldon_oldest_unclaimed_owed_age_seconds")
         self.assertEqual(value, 0.0)
 
+    def test_owed_detection_with_no_claim_counts(self) -> None:
+        """An owed detection nobody has claimed gives its own age."""
+        self.detections.owed(20)
+        value = scrape().get_sample_value("seldon_oldest_unclaimed_owed_age_seconds")
+        self.assertEqual(value, 1200.0)
+
     def test_old_unclaimed_detection_is_history(self) -> None:
         """A detection owed more than a day ago does not count."""
         self.detections.owed(25 * 60)
@@ -232,13 +238,14 @@ class IntakeGaugeTests(TestCase):
 
     def test_last_delivery_age_per_broker(self) -> None:
         """A broker with deliveries reports its newest; one without has none."""
-        detection = DetectionFactory().owed(5)
-        Delivery.objects.create(
-            detection=detection,
-            broker="fink",
-            role=Delivery.Role.QUALIFYING,
-            received_at=NOW - timedelta(minutes=3),
-        )
+        detections = DetectionFactory()
+        for minutes in (30, 3):
+            Delivery.objects.create(
+                detection=detections.owed(minutes),
+                broker="fink",
+                role=Delivery.Role.QUALIFYING,
+                received_at=NOW - timedelta(minutes=minutes),
+            )
         registry = scrape()
         self.assertEqual(
             registry.get_sample_value(
@@ -252,8 +259,15 @@ class IntakeGaugeTests(TestCase):
             )
         )
 
+    @mock.patch.dict(
+        "os.environ",
+        {
+            "SELDON_INTAKE_NIGHT_START_UTC_HOUR": "23",
+            "SELDON_INTAKE_NIGHT_END_UTC_HOUR": "11",
+        },
+    )
     def test_night_window_follows_intake_hours(self) -> None:
-        """With the default hours (23 to 11 UTC) 03:00 is night, 15:00 is not."""
+        """With night hours 23 to 11 UTC, 03:00 is night and 15:00 is not."""
         self.assertEqual(scrape(NOW).get_sample_value("seldon_night_window"), 1.0)
         self.assertEqual(
             scrape(NOW.replace(hour=15)).get_sample_value("seldon_night_window"), 0.0

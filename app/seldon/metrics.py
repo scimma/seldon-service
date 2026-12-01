@@ -25,7 +25,7 @@ import logging
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 
-from django.db import DatabaseError
+from django.db import DatabaseError, connection
 from django.db.models import Exists, Max, Min, OuterRef
 from django.utils import timezone
 from prometheus_client.core import GaugeMetricFamily
@@ -79,6 +79,12 @@ class SeldonCollector(Collector):
             up.add_metric([], 0)
             yield up
             return
+        finally:
+            # Each scrape runs on a fresh server thread; without this its
+            # connection stays open until the garbage collector finds it. A
+            # caller inside a transaction (a test) keeps its connection.
+            if not connection.in_atomic_block:
+                connection.close()
         up.add_metric([], 1)
         yield up
         yield from families

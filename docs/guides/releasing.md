@@ -50,9 +50,27 @@ them needs admin rights on the repository.
 The gitops project must be public: the GitLab registry inherits the project's
 visibility, and the cluster pulls anonymously.
 
+## Publishing the forecaster image
+
+The forecaster image contains `seldon_core`, which the SkAI team keeps in a
+private repository, and the trained checkpoint. The workflow always builds it,
+but pushes it only when the repository variable `PUBLISH_FORECASTER_IMAGE` is
+`true`. Until then every run publishes the service image alone. Set the
+variable only after the SkAI team has agreed to a public forecaster image:
+
+```console
+$ gh variable set PUBLISH_FORECASTER_IMAGE --repo scimma/seldon-service --body true
+✓ Created variable PUBLISH_FORECASTER_IMAGE for scimma/seldon-service
+$ gh variable list --repo scimma/seldon-service
+PUBLISH_FORECASTER_IMAGE  true  ...
+```
+
+Once pushed and pulled, a public image cannot be taken back.
+
 Before the first push, try the workflow without a tag: Actions >
 "Build and publish images" > Run workflow on `main`. It publishes
-`sha-<short sha>` tags only. Check that both images pull without logging in:
+`sha-<short sha>` tags only, and the forecaster image only when the variable
+above is set. Check that the published images pull without logging in:
 
 ```console
 $ docker logout registry.gitlab.com

@@ -80,7 +80,12 @@ jobs:
           secrets: |
             gh_token=${{ secrets.SELDON_CORE_READ_TOKEN }}
           platforms: linux/amd64
-          push: true
+          # The forecaster image carries the SkAI team's private seldon_core code
+          # and the trained checkpoint. It is built on every run but pushed only
+          # once the maintainer sets the repository variable
+          # PUBLISH_FORECASTER_IMAGE to "true", after that team agrees to
+          # publish it.
+          push: ${{ matrix.image == 'service' || vars.PUBLISH_FORECASTER_IMAGE == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.image }}
