@@ -1,7 +1,9 @@
 """Read-only reports on alert intake: history, coverage, latency, gaps, lag.
 
 Each subcommand reads the stored records and prints plain text, or JSON with
-``--json``. None of them writes anything.
+``--json``. None of them writes anything. The figures come from the read
+module (``seldon.read``), which the web API calls too, so both give the same
+numbers.
 
 Outcomes belong to a model deployment and one of its heads, so coverage and
 latency are reported per deployment and head: two releases running side by
@@ -16,136 +18,35 @@ into UTC by subtracting the 37-second TAI-UTC offset in force since 2017.
 
 import json
 import logging
-import math
 from argparse import ArgumentParser, ArgumentTypeError
-from bisect import bisect_right
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db.models import Max
 from django.utils import timezone
 from pydantic import ValidationError
-from seldon_model_contract import OutputKind
 
 from seldon.config.brokers import load_broker_settings
-from seldon.config.intake import get_intake_settings
-from seldon.domain.intake.time_scales import TAI_MINUS_UTC_SECONDS
-from seldon.models import (
-    NIGHT_START,
-    Delivery,
-    Detection,
-    HeadRefusal,
-    HeadRevision,
-    IntakeLagCount,
-    IntakeSkip,
-    ModelDeployment,
-    OutcomeClaim,
-    Product,
-    ProductFailure,
-    RubinObject,
-    StreamGap,
-    night_of,
+from seldon.models import IntakeSkip, OutcomeClaim, night_of
+from seldon.read import iso, night_start
+from seldon.read.nights import (
+    COVERAGE_DEFINITION,
+    INTAKE_LAG_DEFINITION,
+    LATENCY_DEFINITION,
+    coverage,
+    gaps,
+    intake_lag,
+    latency,
 )
+from seldon.read.objects import object_report
 
 logger = logging.getLogger("seldon.reports")
 
-#: MJD zero, as a UTC time.
-MJD_EPOCH = datetime(1858, 11, 17, tzinfo=UTC)
-
-TAI_MINUS_UTC = timedelta(seconds=TAI_MINUS_UTC_SECONDS)
-
-#: Detection states counted in coverage: owed, or qualified too late.
-COVERED_STATES = (Detection.State.OWED, Detection.State.MISSED)
-
-#: Claim states that settle an outcome, with the name each is counted under.
-SETTLED = {
-    OutcomeClaim.State.PRODUCT: "products",
-    OutcomeClaim.State.REFUSAL: "refusals",
-    OutcomeClaim.State.FAILURE: "failures",
-}
-
-COVERAGE_HELP = (
-    "Coverage per deployment head, per broker, per night. For each night: "
-    "the owed and missed detections each broker delivered (pending "
-    "detections are left out). Then for each head of each deployment that is "
-    "not retired: the owed detections due an outcome from it (it has a claim "
-    "for them, or its head revision in effect when they became owed is "
-    "enabled), counted by how they ended (product, refusal, failure, or still "
-    "due) and the share that ended in a product or a refusal; failures are "
-    "not covered. A detection belongs to the night of its observation time "
-    "(MJD TAI, less 37 s, in UTC); a night runs from 12:00 UTC to 12:00 UTC "
-    "and is named by its start date, so a detection at 11:59 UTC is in the "
-    "earlier night. A detection several brokers delivered counts once for "
-    "each; the 'all' row counts it once."
-)
-
-LATENCY_HELP = (
-    "Latency from the broker publishing the triggering delivery to a product "
-    "being stored, per deployment head. The triggering delivery is the "
-    "qualifying broker's delivery when the detection was the object's "
-    "qualifying event when it became owed, otherwise the detection's "
-    "earliest-received delivery. Left out and counted apart: replayed "
-    "deliveries (received more than the silence period after publication), "
-    "deliveries without a publish time, and re-forecasts (the same deployment "
-    "had already stored an outcome for the detection before this product was "
-    "owed, as when a head is enabled later with an earlier start; another "
-    "deployment's earlier outcome does not count). The percentile is by "
-    "nearest rank."
-)
-
-#: Lag within which an alert counts as taken in on time, in seconds.
-INTAKE_LAG_TARGET_SECONDS = 600
-
-INTAKE_LAG_HELP = (
-    "Lag from a broker publishing an alert to the consumer committing its "
-    "work, per broker per night, from the intake-lag record (kept after the "
-    "pending sweep deletes deliveries). Nights are grouped by publication "
-    "night (12:00 to 12:00 UTC, named by its start date); an alert without a "
-    "publication time is counted apart, under the night it was received. "
-    "For each broker and night: alerts measured, median, 90th percentile "
-    "(nearest rank) and maximum lag to one second, and the share within 10 "
-    "minutes. Lags of an hour or more share one bucket, shown as more than "
-    "one hour (>1h)."
-)
-
-
-def mjd_to_utc(mjd_tai: float) -> datetime:
-    """Turn an MJD on the TAI scale into a UTC time.
-
-    Args:
-        mjd_tai: The MJD, in TAI.
-
-    Returns:
-        The aware UTC datetime.
-    """
-    return MJD_EPOCH + timedelta(days=mjd_tai) - TAI_MINUS_UTC
-
-
-def utc_to_mjd(utc: datetime) -> float:
-    """Turn a UTC time into an MJD on the TAI scale.
-
-    Args:
-        utc: The aware time.
-
-    Returns:
-        The MJD, in TAI.
-    """
-    return (utc + TAI_MINUS_UTC - MJD_EPOCH) / timedelta(days=1)
-
-
-def night_start(night: date) -> datetime:
-    """Give the moment a night starts.
-
-    Args:
-        night: The night's name.
-
-    Returns:
-        12:00 UTC on that date.
-    """
-    return datetime(night.year, night.month, night.day, tzinfo=UTC) + NIGHT_START
+COVERAGE_HELP = COVERAGE_DEFINITION
+LATENCY_HELP = LATENCY_DEFINITION
+INTAKE_LAG_HELP = INTAKE_LAG_DEFINITION
 
 
 def parse_night(text: str) -> date:
@@ -187,36 +88,6 @@ def parse_moment(text: str) -> datetime:
     return moment
 
 
-def percentile_value(values: list[float], percentile: float) -> float | None:
-    """Take a percentile by nearest rank.
-
-    Args:
-        values: The values, in any order.
-        percentile: The percentile, above 0 and at most 100.
-
-    Returns:
-        The smallest value with at least ``percentile`` percent of the values
-        at or below it, or ``None`` when there are no values.
-    """
-    if not values:
-        return None
-    ordered = sorted(values)
-    rank = max(1, math.ceil(percentile / 100 * len(ordered)))
-    return ordered[rank - 1]
-
-
-def iso(moment: datetime | None) -> str | None:
-    """Write a time as ISO 8601 in UTC.
-
-    Args:
-        moment: The time, or ``None``.
-
-    Returns:
-        The text, or ``None``.
-    """
-    return None if moment is None else moment.astimezone(UTC).isoformat()
-
-
 def share_text(share: float | None) -> str:
     """Write a share as a percentage.
 
@@ -251,38 +122,6 @@ def duration_text(seconds: float | None) -> str:
         return f"{hours}h{minutes:02d}m"
     days, hours = divmod(hours, 24)
     return f"{days}d{hours:02d}h"
-
-
-def settled_outcome(claim: OutcomeClaim) -> Product | HeadRefusal | ProductFailure:
-    """Return the product, refusal, or failure that settled a claim.
-
-    Args:
-        claim: A claim no longer due.
-
-    Returns:
-        Its outcome.
-    """
-    if claim.state == OutcomeClaim.State.PRODUCT:
-        return claim.product
-    if claim.state == OutcomeClaim.State.REFUSAL:
-        return claim.refusal
-    return claim.failure
-
-
-def predicted_class(product: Product) -> str | None:
-    """Name the most probable class of a class-probabilities product.
-
-    Args:
-        product: The product.
-
-    Returns:
-        The class with the highest probability, or ``None`` for a product of
-        another kind or with no probabilities.
-    """
-    if product.output_kind != OutputKind.CLASS_PROBABILITIES:
-        return None
-    probabilities = (product.payload or {}).get("probabilities") or {}
-    return max(probabilities, key=probabilities.get) if probabilities else None
 
 
 class Command(BaseCommand):
@@ -440,108 +279,12 @@ class Command(BaseCommand):
         Raises:
             CommandError: If the object was never received.
         """
-        try:
-            rubin_object = RubinObject.objects.select_related(
-                "qualifying_detection"
-            ).get(dia_object_id=options["dia_object_id"])
-        except RubinObject.DoesNotExist as exc:
+        result = object_report(options["dia_object_id"])
+        if result is None:
             raise CommandError(
                 f"No diaObject {options['dia_object_id']} has been received."
-            ) from exc
-
-        detections = list(
-            rubin_object.detections.order_by("observed_mjd", "dia_source_id")
-        )
-        brokers: dict[int, list[str]] = defaultdict(list)
-        for detection_id, broker in Delivery.objects.filter(
-            detection__in=detections
-        ).values_list("detection_id", "broker"):
-            brokers[detection_id].append(broker)
-
-        claims: dict[int, list[OutcomeClaim]] = defaultdict(list)
-        for claim in (
-            OutcomeClaim.objects.filter(detection__in=detections, state__in=SETTLED)
-            .select_related("deployment", "product", "refusal", "failure")
-            .order_by("pk")
-        ):
-            claims[claim.detection_id].append(claim)
-
-        records = []
-        unresolved = []
-        for detection in detections:
-            observed = mjd_to_utc(detection.observed_mjd)
-            common = {
-                "dia_source_id": detection.dia_source_id,
-                "observed_mjd": detection.observed_mjd,
-                "observed_utc": iso(observed),
-                "night": night_of(observed).isoformat(),
-                "brokers": sorted(brokers[detection.pk]),
-            }
-            settled = sorted(
-                claims[detection.pk], key=lambda c: (settled_outcome(c).stored_at, c.pk)
             )
-            if not settled:
-                unresolved.append({**common, "state": detection.state})
-            event = (detection.qualification or {}).get("qualifying_event") or None
-            for claim in settled:
-                records.append(
-                    {
-                        **common,
-                        **self._outcome_fields(claim),
-                        "qualifying_event": event,
-                    }
-                )
-
-        qualifying = None
-        if rubin_object.qualifying_detection is not None:
-            qualifying = {
-                **rubin_object.qualifying_event(),
-                "qualified_at": iso(rubin_object.qualified_at),
-            }
-        return {
-            "dia_object_id": rubin_object.dia_object_id,
-            "qualifying_event": qualifying,
-            "records": records,
-            "unresolved_detections": unresolved,
-        }
-
-    @staticmethod
-    def _outcome_fields(claim: OutcomeClaim) -> dict[str, Any]:
-        """Describe one settled outcome.
-
-        Args:
-            claim: The claim, with its deployment and outcome loaded.
-
-        Returns:
-            Its kind, deployment, head, stored time, release, and, for a
-            product, its output kind, caveat codes and predicted class; for a
-            refusal, its code and message; for a failure, its reason.
-        """
-        outcome = settled_outcome(claim)
-        fields: dict[str, Any] = {
-            "kind": claim.state,
-            "package_name": claim.deployment.package_name,
-            "package_version": claim.deployment.package_version,
-            "head": claim.head,
-            "stored_at": iso(outcome.stored_at),
-            "app_version": outcome.app_version,
-            "output_kind": None,
-            "caveats": [],
-            "predicted_class": None,
-            "code": None,
-            "message": None,
-            "reason": None,
-        }
-        if isinstance(outcome, Product):
-            fields["output_kind"] = outcome.output_kind
-            fields["caveats"] = [caveat.get("code") for caveat in outcome.caveats]
-            fields["predicted_class"] = predicted_class(outcome)
-        elif isinstance(outcome, HeadRefusal):
-            fields["code"] = outcome.code
-            fields["message"] = outcome.message
-        else:
-            fields["reason"] = outcome.reason
-        return fields
+        return result
 
     def _print_object(self, result: dict[str, Any]) -> None:
         """Print an object report as text.
@@ -606,187 +349,7 @@ class Command(BaseCommand):
         Returns:
             The report.
         """
-        detections = Detection.objects.filter(state__in=COVERED_STATES)
-        if options["from_night"] is not None:
-            detections = detections.filter(
-                observed_mjd__gte=utc_to_mjd(night_start(options["from_night"]))
-            )
-        if options["to_night"] is not None:
-            end = night_start(options["to_night"] + timedelta(days=1))
-            detections = detections.filter(observed_mjd__lt=utc_to_mjd(end))
-
-        found: dict[int, tuple[date, str, datetime | None]] = {}
-        brokers_of: dict[int, list[str]] = defaultdict(list)
-        rows = Delivery.objects.filter(detection__in=detections).values_list(
-            "detection_id",
-            "detection__observed_mjd",
-            "detection__state",
-            "detection__owed_at",
-            "broker",
-        )
-        for detection_id, observed_mjd, state, owed_at, broker in rows:
-            found.setdefault(
-                detection_id, (night_of(mjd_to_utc(observed_mjd)), state, owed_at)
-            )
-            brokers_of[detection_id].append(broker)
-
-        lifecycle: dict[date, dict[str, Counter]] = defaultdict(
-            lambda: defaultdict(Counter)
-        )
-        lifecycle_all: dict[date, Counter] = defaultdict(Counter)
-        for detection_id, (night, state, _) in found.items():
-            for broker in brokers_of[detection_id]:
-                lifecycle[night][broker][state] += 1
-            lifecycle_all[night][state] += 1
-
-        outcomes = self._outcomes_by_head(detections, found)
-        live = {
-            deployment.pk: deployment
-            for deployment in ModelDeployment.objects.filter(retired_at__isnull=True)
-        }
-        per_head: dict[date, dict[tuple[int, str], dict[str, Counter]]] = defaultdict(
-            lambda: defaultdict(lambda: defaultdict(Counter))
-        )
-        per_head_all: dict[date, dict[tuple[int, str], Counter]] = defaultdict(
-            lambda: defaultdict(Counter)
-        )
-        for key, by_detection in outcomes.items():
-            for detection_id, kind in by_detection.items():
-                night = found[detection_id][0]
-                for broker in brokers_of[detection_id]:
-                    per_head[night][key][broker][kind] += 1
-                per_head_all[night][key][kind] += 1
-
-        def order(key: tuple[int, str]) -> tuple[str, str, str]:
-            deployment = live[key[0]]
-            return deployment.package_name, deployment.package_version, key[1]
-
-        nights = []
-        for night in sorted(lifecycle_all):
-            heads = []
-            for key in sorted(per_head_all[night], key=order):
-                deployment = live[key[0]]
-                heads.append(
-                    {
-                        "package_name": deployment.package_name,
-                        "package_version": deployment.package_version,
-                        "head": key[1],
-                        "brokers": {
-                            broker: self._coverage_counts(counts)
-                            for broker, counts in sorted(per_head[night][key].items())
-                        },
-                        "all": self._coverage_counts(per_head_all[night][key]),
-                    }
-                )
-            nights.append(
-                {
-                    "night": night.isoformat(),
-                    "detections": {
-                        "brokers": {
-                            broker: self._lifecycle_counts(counts)
-                            for broker, counts in sorted(lifecycle[night].items())
-                        },
-                        "all": self._lifecycle_counts(lifecycle_all[night]),
-                    },
-                    "heads": heads,
-                }
-            )
-        return {
-            "definition": COVERAGE_HELP,
-            "tai_minus_utc_seconds": TAI_MINUS_UTC.total_seconds(),
-            "nights": nights,
-        }
-
-    @staticmethod
-    def _outcomes_by_head(
-        detections: Any, found: dict[int, tuple[date, str, datetime | None]]
-    ) -> dict[tuple[int, str], dict[int, str]]:
-        """Say how each owed detection stands with each live deployment head.
-
-        A detection is due a head's outcome when the deployment has a claim
-        for it, or when the head's revision in effect when the detection
-        became owed is enabled and no worker has claimed it yet.
-
-        Args:
-            detections: The detections reported on, as a query.
-            found: The delivered ones, as night, state and owed time.
-
-        Returns:
-            For each (deployment id, head), each due detection's id to
-            ``products``, ``refusals``, ``failures``, or ``due``.
-        """
-        outcomes: dict[tuple[int, str], dict[int, str]] = defaultdict(dict)
-        claims = OutcomeClaim.objects.filter(
-            deployment__retired_at__isnull=True, detection__in=detections
-        ).values_list("deployment_id", "head", "detection_id", "state")
-        for deployment_id, head, detection_id, state in claims:
-            if detection_id in found:
-                outcomes[(deployment_id, head)][detection_id] = SETTLED.get(
-                    state, "due"
-                )
-
-        timelines: dict[tuple[int, str], tuple[list[datetime], list[bool]]] = (
-            defaultdict(lambda: ([], []))
-        )
-        revisions = (
-            HeadRevision.objects.filter(deployment__retired_at__isnull=True)
-            .order_by("deployment_id", "head", "effective_at", "pk")
-            .values_list("deployment_id", "head", "effective_at", "enabled")
-        )
-        for deployment_id, head, effective_at, enabled in revisions:
-            times, states = timelines[(deployment_id, head)]
-            times.append(effective_at)
-            states.append(enabled)
-        for key, (times, states) in timelines.items():
-            claimed = outcomes[key]
-            for detection_id, (_, state, owed_at) in found.items():
-                if (
-                    state != Detection.State.OWED
-                    or owed_at is None
-                    or detection_id in claimed
-                ):
-                    continue
-                in_effect = bisect_right(times, owed_at) - 1
-                if in_effect >= 0 and states[in_effect]:
-                    claimed[detection_id] = "due"
-        return {key: value for key, value in outcomes.items() if value}
-
-    @staticmethod
-    def _lifecycle_counts(counts: Counter) -> dict[str, int]:
-        """Count one night's owed and missed detections for a broker or all.
-
-        Args:
-            counts: Detections by state.
-
-        Returns:
-            The owed and missed counts.
-        """
-        return {
-            "owed": counts[Detection.State.OWED],
-            "missed": counts[Detection.State.MISSED],
-        }
-
-    @staticmethod
-    def _coverage_counts(counts: Counter) -> dict[str, Any]:
-        """Summarize one night's due detections for one head and broker or all.
-
-        Args:
-            counts: Detections by outcome.
-
-        Returns:
-            The total, each outcome's count, and the share that ended in a
-            product or a refusal.
-        """
-        total = sum(counts.values())
-        covered = counts["products"] + counts["refusals"]
-        return {
-            "detections": total,
-            "products": counts["products"],
-            "refusals": counts["refusals"],
-            "failures": counts["failures"],
-            "due": counts["due"],
-            "share": covered / total if total else None,
-        }
+        return coverage(options["from_night"], options["to_night"])
 
     def _print_coverage(self, result: dict[str, Any]) -> None:
         """Print a coverage report as two tables.
@@ -848,166 +411,11 @@ class Command(BaseCommand):
         percentile = options["percentile"]
         if not 0 < percentile <= 100:
             raise CommandError("--percentile must be above 0 and at most 100.")
-        threshold = timedelta(minutes=options["threshold_minutes"])
-        if threshold <= timedelta(0):
+        if timedelta(minutes=options["threshold_minutes"]) <= timedelta(0):
             raise CommandError("--threshold-minutes must be positive.")
-        silence = timedelta(minutes=get_intake_settings().silence_minutes)
-
-        products = Product.objects.select_related(
-            "claim__detection", "claim__deployment"
-        ).only(
-            "stored_at",
-            "claim__head",
-            "claim__created_at",
-            "claim__detection__dia_source_id",
-            "claim__detection__qualification",
-            "claim__deployment__package_name",
-            "claim__deployment__package_version",
+        return latency(
+            percentile, options["threshold_minutes"], options["since"], options["until"]
         )
-        if options["since"] is not None:
-            products = products.filter(stored_at__gte=options["since"])
-        if options["until"] is not None:
-            products = products.filter(stored_at__lt=options["until"])
-        products = list(products.order_by("stored_at", "pk"))
-        detection_ids = {product.claim.detection_id for product in products}
-
-        deliveries: dict[int, list[Delivery]] = defaultdict(list)
-        for delivery in Delivery.objects.filter(
-            detection_id__in=detection_ids
-        ).order_by("received_at", "pk"):
-            deliveries[delivery.detection_id].append(delivery)
-        earlier_outcomes: dict[tuple[int, int], list[datetime]] = defaultdict(list)
-        for model in (Product, HeadRefusal, ProductFailure):
-            for detection_id, deployment_id, stored_at in model.objects.filter(
-                claim__detection_id__in=detection_ids
-            ).values_list("claim__detection_id", "claim__deployment_id", "stored_at"):
-                earlier_outcomes[(detection_id, deployment_id)].append(stored_at)
-
-        groups: dict[tuple[int, str], dict[str, Any]] = {}
-        for product in products:
-            claim = product.claim
-            group = groups.setdefault(
-                (claim.deployment_id, claim.head),
-                {
-                    "deployment": claim.deployment,
-                    "products": 0,
-                    "excluded": Counter(
-                        {
-                            "replayed": 0,
-                            "no_published_at": 0,
-                            "reforecast": 0,
-                            "no_delivery": 0,
-                        }
-                    ),
-                    "latencies": [],
-                    "by_broker": defaultdict(list),
-                },
-            )
-            group["products"] += 1
-            excluded = group["excluded"]
-            if any(
-                stored < claim.created_at
-                for stored in earlier_outcomes[
-                    (claim.detection_id, claim.deployment_id)
-                ]
-            ):
-                excluded["reforecast"] += 1
-                continue
-            trigger = self._triggering_delivery(
-                claim.detection, deliveries[claim.detection_id]
-            )
-            if trigger is None:
-                excluded["no_delivery"] += 1
-            elif trigger.published_at is None:
-                excluded["no_published_at"] += 1
-            elif trigger.received_at - trigger.published_at > silence:
-                excluded["replayed"] += 1
-            else:
-                minutes = (product.stored_at - trigger.published_at) / timedelta(
-                    minutes=1
-                )
-                group["latencies"].append(minutes)
-                group["by_broker"][trigger.broker].append(minutes)
-
-        heads = []
-        for (_, head), group in sorted(
-            groups.items(),
-            key=lambda item: (
-                item[1]["deployment"].package_name,
-                item[1]["deployment"].package_version,
-                item[0][1],
-            ),
-        ):
-            heads.append(
-                {
-                    "package_name": group["deployment"].package_name,
-                    "package_version": group["deployment"].package_version,
-                    "head": head,
-                    "products": group["products"],
-                    "excluded": dict(group["excluded"]),
-                    **self._latency_summary(group["latencies"], percentile, threshold),
-                    "by_broker": {
-                        broker: self._latency_summary(values, percentile, threshold)
-                        for broker, values in sorted(group["by_broker"].items())
-                    },
-                }
-            )
-        return {
-            "definition": LATENCY_HELP,
-            "percentile": percentile,
-            "threshold_minutes": options["threshold_minutes"],
-            "silence_minutes": silence / timedelta(minutes=1),
-            "since": iso(options["since"]),
-            "until": iso(options["until"]),
-            "heads": heads,
-        }
-
-    @staticmethod
-    def _triggering_delivery(
-        detection: Detection, deliveries: list[Delivery]
-    ) -> Delivery | None:
-        """Find the delivery that triggered a detection's outcomes.
-
-        Args:
-            detection: The detection.
-            deliveries: Its deliveries, earliest received first.
-
-        Returns:
-            The qualifying broker's delivery when the detection was the
-            object's qualifying event when it became owed, otherwise the
-            earliest-received delivery; ``None`` if there is none.
-        """
-        event = (detection.qualification or {}).get("qualifying_event") or {}
-        if event.get("dia_source_id") == detection.dia_source_id:
-            for delivery in deliveries:
-                if delivery.broker == event.get("broker"):
-                    return delivery
-        return deliveries[0] if deliveries else None
-
-    @staticmethod
-    def _latency_summary(
-        latencies: list[float], percentile: float, threshold: timedelta
-    ) -> dict[str, Any]:
-        """Summarize a set of latencies.
-
-        Args:
-            latencies: Latencies in minutes.
-            percentile: The percentile to take.
-            threshold: The latency to count shares within.
-
-        Returns:
-            The count measured, the percentile in minutes, the count and
-            share at or within the threshold, and the largest latency.
-        """
-        limit = threshold / timedelta(minutes=1)
-        within = sum(1 for value in latencies if value <= limit)
-        return {
-            "measured": len(latencies),
-            "percentile_minutes": percentile_value(latencies, percentile),
-            "within_threshold": within,
-            "share_within_threshold": within / len(latencies) if latencies else None,
-            "max_minutes": max(latencies) if latencies else None,
-        }
 
     def _print_latency(self, result: dict[str, Any]) -> None:
         """Print a latency report as text, one block per deployment head.
@@ -1077,49 +485,9 @@ class Command(BaseCommand):
         Returns:
             The report.
         """
-        now = timezone.now()
-        gaps = StreamGap.objects.order_by("started_at", "pk")
-        if options["since"] is not None:
-            gaps = gaps.filter(ended_at__gte=options["since"])
-        last_delivery = {
-            broker: received
-            for broker, received in Delivery.objects.values("broker")
-            .order_by("broker")
-            .annotate(last=Max("received_at"))
-            .values_list("broker", "last")
-        }
-        names = (
-            set(last_delivery)
-            | set(gaps.values_list("broker", flat=True))
-            | set(_enabled_brokers())
+        return gaps(
+            options["since"], options["broker"], _enabled_brokers(), timezone.now()
         )
-        if options["broker"]:
-            names = set(options["broker"])
-
-        by_broker: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for gap in gaps.filter(broker__in=names):
-            by_broker[gap.broker].append(
-                {
-                    "kind": gap.kind,
-                    "started_at": iso(gap.started_at),
-                    "ended_at": iso(gap.ended_at),
-                    "duration_seconds": (gap.ended_at - gap.started_at).total_seconds(),
-                }
-            )
-        brokers = []
-        for name in sorted(names):
-            received = last_delivery.get(name)
-            brokers.append(
-                {
-                    "broker": name,
-                    "last_delivery_received_at": iso(received),
-                    "seconds_since_last_delivery": (
-                        None if received is None else (now - received).total_seconds()
-                    ),
-                    "gaps": by_broker[name],
-                }
-            )
-        return {"now": iso(now), "since": iso(options["since"]), "brokers": brokers}
 
     def _print_gaps(self, result: dict[str, Any]) -> None:
         """Print a gaps report as text.
@@ -1216,51 +584,7 @@ class Command(BaseCommand):
         Returns:
             The report.
         """
-        rows = IntakeLagCount.objects.all()
-        if options["from_night"] is not None:
-            rows = rows.filter(night__gte=options["from_night"])
-        if options["to_night"] is not None:
-            rows = rows.filter(night__lte=options["to_night"])
-
-        histograms: dict[tuple[date, str], Counter] = {}
-        unknown: Counter = Counter()
-        for night, broker, lag, count in rows.values_list(
-            "night", "broker", "lag_seconds", "count"
-        ):
-            histogram = histograms.setdefault((night, broker), Counter())
-            if lag is None:
-                unknown[(night, broker)] += count
-            else:
-                histogram[lag] += count
-
-        result_rows = []
-        for night, broker in sorted(histograms):
-            histogram = histograms[(night, broker)]
-            measured = sum(histogram.values())
-            within = sum(
-                count
-                for lag, count in histogram.items()
-                if lag <= INTAKE_LAG_TARGET_SECONDS
-            )
-            result_rows.append(
-                {
-                    "night": night.isoformat(),
-                    "broker": broker,
-                    "count": measured,
-                    "median_seconds": histogram_percentile(histogram, 50),
-                    "p90_seconds": histogram_percentile(histogram, 90),
-                    "max_seconds": max(histogram) if histogram else None,
-                    "over_one_hour": histogram[IntakeLagCount.OVERFLOW_SECONDS],
-                    "within_10_minutes": within,
-                    "share_within_10_minutes": within / measured if measured else None,
-                    "unknown_publication": unknown[(night, broker)],
-                }
-            )
-        return {
-            "definition": INTAKE_LAG_HELP,
-            "overflow_seconds": IntakeLagCount.OVERFLOW_SECONDS,
-            "rows": result_rows,
-        }
+        return intake_lag(options["from_night"], options["to_night"])
 
     def _print_intake_lag(self, result: dict[str, Any]) -> None:
         """Print an intake-lag report as a table.
@@ -1295,32 +619,6 @@ class Command(BaseCommand):
             "lags from publication to commit, >1h meaning an hour or more; "
             "unknown: alerts without a publication time, by receipt night."
         )
-
-
-def histogram_percentile(histogram: Counter, percentile: float) -> int | None:
-    """Take a percentile by nearest rank from counts per value.
-
-    Gives the same value as ``percentile_value`` over the values the
-    histogram counts, without expanding them.
-
-    Args:
-        histogram: Value to how many times it occurs.
-        percentile: The percentile, above 0 and at most 100.
-
-    Returns:
-        The smallest value with at least ``percentile`` percent of the
-        counts at or below it, or ``None`` when nothing is counted.
-    """
-    total = sum(histogram.values())
-    if not total:
-        return None
-    rank = max(1, math.ceil(percentile / 100 * total))
-    seen = 0
-    for value in sorted(histogram):
-        seen += histogram[value]
-        if seen >= rank:
-            return value
-    return None
 
 
 def _enabled_brokers() -> Iterable[str]:
