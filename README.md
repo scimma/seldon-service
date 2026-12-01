@@ -104,6 +104,11 @@ $ GH_BUILD_TOKEN=$(gh auth token) docker buildx build --target worker \
     -t seldon-forecaster-reference app/
 ```
 
+Release images are built by CI, not by hand: a `v*.*.*` tag publishes both
+images to the GitLab registry that the Kubernetes deployment pulls from. See
+[docs/guides/releasing.md](docs/guides/releasing.md) and
+[CHANGELOG.md](CHANGELOG.md).
+
 ## Running a forecaster
 
 Each deployed model release runs as a `forecaster-<name>` compose service

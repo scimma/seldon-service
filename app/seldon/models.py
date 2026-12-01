@@ -242,6 +242,12 @@ class Delivery(models.Model):
                 fields=["detection", "broker"], name="unique_delivery_per_broker"
             )
         ]
+        indexes = [
+            # Finds each broker's newest delivery without scanning the table.
+            models.Index(
+                fields=["broker", "received_at"], name="seldon_delivery_newest"
+            )
+        ]
 
 
 class ModelDeployment(models.Model):
