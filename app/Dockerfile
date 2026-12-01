@@ -65,9 +65,12 @@ RUN --mount=type=secret,id=gh_token,required=true \
 
 # Install the model package from its wheel and record the wheel's sha256: the
 # worker registers its deployment under that digest. The package's own tests
-# go into the image so they can run against the installed wheel.
+# go into the image so they can run against the installed wheel. A build/
+# directory or egg-info left in a working tree is removed first, so stale files
+# never reach the wheel.
 COPY --from=packages ${MODEL_PACKAGE} /src/model
 RUN mkdir -p /opt/seldon/model \
+    && rm -rf /src/model/build /src/model/src/*.egg-info \
     && SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH} \
        pip wheel --no-cache-dir --no-deps --wheel-dir /wheels /src/model \
     && pip install --no-cache-dir /wheels/*.whl \
