@@ -37,15 +37,43 @@ DEBUG = os.environ.get("DJANGO_DEBUG", "false").lower() == "true"
 ALLOWED_HOSTS = os.environ.get("DJANGO_ALLOWED_HOSTS", "*").split(",")
 
 INSTALLED_APPS = [
+    "django.contrib.staticfiles",
     "seldon",
+    "seldon.web",
 ]
 
+# WhiteNoise serves the collected static files, the vendored Plotly.js among
+# them, from the image: no CDN and no separate file server.
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.middleware.common.CommonMiddleware",
 ]
 
 ROOT_URLCONF = "seldon_project.urls"
+
+TEMPLATES = [
+    {
+        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "APP_DIRS": True,
+        "OPTIONS": {"context_processors": []},
+    }
+]
+
+STATIC_URL = "static/"
+
+# Outside /app, so the development stack's bind mount of the source over
+# /app does not hide the files the image collected at build time.
+STATIC_ROOT = Path(os.environ.get("DJANGO_STATIC_ROOT") or "/srv/seldon/static")
+
+# Hashed names let WhiteNoise mark files cacheable forever; compressed copies
+# are served to clients that accept them.
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "staticfiles": {
+        "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"
+    },
+}
 
 WSGI_APPLICATION = "seldon_project.wsgi.application"
 

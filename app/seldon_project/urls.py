@@ -7,4 +7,5 @@ from seldon import views
 urlpatterns = [
     path("healthz", views.healthz, name="healthz"),
     path("api/v0/", include("seldon.api.urls")),
+    path("", include("seldon.web.urls")),
 ]

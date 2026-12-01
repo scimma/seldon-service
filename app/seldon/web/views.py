@@ -1,0 +1,109 @@
+"""Views of the team pages.
+
+Each view renders a page frame: the shared navigation, a plain loading
+message, and the page's script, which fetches the read API and draws what
+it returns. The server reads the database only to answer an object page
+for an object never received with a 404.
+"""
+
+import logging
+
+from django.http import HttpRequest, HttpResponse
+from django.shortcuts import render
+
+from seldon.api.views import DECIMAL, MAX_IDENTIFIER
+from seldon.read.objects import search_objects
+
+logger = logging.getLogger("seldon.web")
+
+
+def objects(request: HttpRequest) -> HttpResponse:
+    """Render the object list, the landing page.
+
+    Args:
+        request: The request.
+
+    Returns:
+        The page.
+    """
+    return render(request, "web/objects.html", {"active": "objects"})
+
+
+def _received(dia_object_id: str) -> bool:
+    """Say whether a path names an object the service has received.
+
+    Args:
+        dia_object_id: The ``diaObjectId`` from the path, as text.
+
+    Returns:
+        Whether it is a decimal 64-bit identifier of a received object.
+    """
+    if not DECIMAL.fullmatch(dia_object_id) or int(dia_object_id) > MAX_IDENTIFIER:
+        return False
+    return search_objects(int(dia_object_id))["total"] > 0
+
+
+def object_page(request: HttpRequest, dia_object_id: str) -> HttpResponse:
+    """Render one object's page, or say there is no such object.
+
+    Args:
+        request: The request.
+        dia_object_id: The ``diaObjectId`` from the path.
+
+    Returns:
+        The page, or a 404 page with a plain message when the object was
+        never received or the id is not a ``diaObjectId``.
+    """
+    if not _received(dia_object_id):
+        logger.debug("object page for unknown diaObjectId %r", dia_object_id)
+        return render(
+            request,
+            "web/no_object.html",
+            {"active": "objects", "dia_object_id": dia_object_id},
+            status=404,
+        )
+    return render(
+        request,
+        "web/object.html",
+        {"active": "objects", "dia_object_id": dia_object_id},
+    )
+
+
+def comparison(request: HttpRequest) -> HttpResponse:
+    """Render the forecast-versus-later-data page.
+
+    Args:
+        request: The request.
+
+    Returns:
+        The page.
+    """
+    return render(request, "web/comparison.html", {"active": "comparison"})
+
+
+def nights(request: HttpRequest) -> HttpResponse:
+    """Render the nightly summary.
+
+    Args:
+        request: The request.
+
+    Returns:
+        The page.
+    """
+    return render(request, "web/nights.html", {"active": "nights", "night": ""})
+
+
+def night(request: HttpRequest, night: str) -> HttpResponse:
+    """Render one night's summary.
+
+    The path only has the form ``YYYY-MM-DD``; the page's script reports
+    the API's error for a date that does not exist.
+
+    Args:
+        request: The request.
+        night: The night's name from the path.
+
+    Returns:
+        The page.
+    """
+    return render(request, "web/nights.html", {"active": "nights", "night": night})
