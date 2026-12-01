@@ -22,8 +22,8 @@ name: Build and publish images
 on:
   push:
     tags:
-      - "v*.*.*"          # e.g. v0.3.0 -> image tags 0.3.0, 0.3, sha-<short>
-  workflow_dispatch: {}   # manual run; produces a sha-<shortsha> tag only
+      - "v*.*.*"
+  workflow_dispatch: {}
 
 permissions:
   contents: read
@@ -38,11 +38,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The web, API, consumer, and metrics processes: no model, no torch.
           - image: service
             target: service
-          # The reference model package's forecaster: torch, seldon_core, and
-          # the checkpoint, built with the private-repository token.
           - image: forecaster-reference
             target: worker
     steps:
@@ -86,3 +83,5 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,scope=${{ matrix.image }},mode=max

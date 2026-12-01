@@ -31,18 +31,22 @@ from django.utils import timezone
 from prometheus_client.core import GaugeMetricFamily
 from prometheus_client.registry import Collector
 
+from seldon.config.brokers import BabamulSettings, FinkSettings, LasairSettings
 from seldon.config.intake import get_intake_settings
+from seldon.deployments import revision_in_effect
 from seldon.management.commands.consume_alerts import night_window
 from seldon.models import (
     ConsumerLastCommit,
     Delivery,
     Detection,
-    HeadRevision,
     ModelDeployment,
     OutcomeClaim,
 )
 
 logger = logging.getLogger("seldon.metrics")
+
+#: The brokers the service can consume from.
+BROKER_NAMES = (FinkSettings.name, LasairSettings.name, BabamulSettings.name)
 
 #: How far back an owed detection counts when looking for ones no live
 #: deployment has claimed. Older ones belong to history, not to a stall.
@@ -67,17 +71,14 @@ class SeldonCollector(Collector):
             The gauge families described in the module docstring.
         """
         now = self._clock()
+        up = GaugeMetricFamily("seldon_up", "1 when the database answered.")
         try:
             families = list(self._families(now))
         except DatabaseError as error:
-            # A warning, not a traceback: a database held empty or down for
-            # hours is scraped every few seconds.
             logger.warning("Metrics could not read the database: %s", error)
-            up = GaugeMetricFamily("seldon_up", "1 when the database answered.")
             up.add_metric([], 0)
             yield up
             return
-        up = GaugeMetricFamily("seldon_up", "1 when the database answered.")
         up.add_metric([], 1)
         yield up
         yield from families
@@ -105,31 +106,34 @@ class SeldonCollector(Collector):
         night.add_metric([], 0 if in_night is None else 1)
         yield night
 
-        commit_age = GaugeMetricFamily(
+        yield _broker_ages(
             "seldon_broker_last_commit_age_seconds",
             "Seconds since the latest consumer commit from each broker.",
-            labels=["broker"],
+            now,
+            {
+                row["broker"]: row["latest"]
+                for row in ConsumerLastCommit.objects.values("broker").annotate(
+                    latest=Max("committed_at")
+                )
+            },
         )
-        for row in ConsumerLastCommit.objects.values("broker").annotate(
-            latest=Max("committed_at")
-        ):
-            commit_age.add_metric(
-                [row["broker"]], (now - row["latest"]).total_seconds()
-            )
-        yield commit_age
-
-        delivery_age = GaugeMetricFamily(
+        # Every broker the service knows, plus any a commit names: listing
+        # them lets each lookup use the (broker, received_at) index.
+        brokers = set(BROKER_NAMES) | set(
+            ConsumerLastCommit.objects.values_list("broker", flat=True)
+        )
+        yield _broker_ages(
             "seldon_broker_last_delivery_age_seconds",
             "Seconds since the newest delivery received from each broker.",
-            labels=["broker"],
+            now,
+            {
+                broker: Delivery.objects.filter(broker=broker)
+                .order_by("-received_at")
+                .values_list("received_at", flat=True)
+                .first()
+                for broker in sorted(brokers)
+            },
         )
-        for row in Delivery.objects.values("broker").annotate(
-            latest=Max("received_at")
-        ):
-            delivery_age.add_metric(
-                [row["broker"]], (now - row["latest"]).total_seconds()
-            )
-        yield delivery_age
 
         live = list(ModelDeployment.objects.filter(retired_at__isnull=True))
         heartbeat = GaugeMetricFamily(
@@ -179,39 +183,15 @@ class SeldonCollector(Collector):
             .annotate(oldest=Min("detection__owed_at"))
         )
         for row in rows:
-            if row["oldest"] is None or not self._head_enabled(
-                row["deployment"], row["head"], now
-            ):
-                continue
             deployment = by_id[row["deployment"]]
+            revision = revision_in_effect(deployment, row["head"], now)
+            if row["oldest"] is None or revision is None or not revision.enabled:
+                continue
             family.add_metric(
                 [deployment.package_name, deployment.package_version, row["head"]],
                 (now - row["oldest"]).total_seconds(),
             )
         return family
-
-    @staticmethod
-    def _head_enabled(deployment_id: int, head: str, now: datetime) -> bool:
-        """Whether a head's revision in effect now is enabled.
-
-        Args:
-            deployment_id: The deployment's primary key.
-            head: The head's name.
-            now: The time the scrape is taken at.
-
-        Returns:
-            ``True`` when the latest revision effective at or before now is
-            enabled.
-        """
-        revision = (
-            HeadRevision.objects.filter(
-                deployment_id=deployment_id, head=head, effective_at__lte=now
-            )
-            .order_by("-effective_at", "-created_at")
-            .values_list("enabled", flat=True)
-            .first()
-        )
-        return bool(revision)
 
     @staticmethod
     def _oldest_unclaimed(now: datetime) -> GaugeMetricFamily:
@@ -241,3 +221,25 @@ class SeldonCollector(Collector):
         )
         family.add_metric([], 0 if oldest is None else (now - oldest).total_seconds())
         return family
+
+
+def _broker_ages(
+    name: str, documentation: str, now: datetime, latest: dict[str, datetime | None]
+) -> GaugeMetricFamily:
+    """A per-broker gauge of seconds since a timestamp.
+
+    Args:
+        name: The metric's name.
+        documentation: Its help text.
+        now: The time the scrape is taken at.
+        latest: Each broker's latest timestamp; a broker with ``None`` has no
+            series.
+
+    Returns:
+        The gauge family.
+    """
+    family = GaugeMetricFamily(name, documentation, labels=["broker"])
+    for broker, moment in latest.items():
+        if moment is not None:
+            family.add_metric([broker], (now - moment).total_seconds())
+    return family
