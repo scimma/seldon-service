@@ -8,6 +8,8 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-06
+
 ### Added
 
 - Team pages for judging the model's forecasts: recent objects with search,
@@ -28,6 +30,8 @@ and publishes the images (see `docs/guides/releasing.md`).
   is unchanged.
 - The nightly summary counts outcomes from retired deployments too, so nights
   forecast before a release change keep their numbers.
+- Releases publish the `forecaster-reference` image as well. 0.1.0 built it
+  but published the `service` image alone.
 
 ## [0.1.0] - 2026-12-06
 
