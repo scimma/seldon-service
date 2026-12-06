@@ -12,5 +12,7 @@ gunicorn==23.0.0
 psycopg[binary]==3.2.13
 pydantic==2.9.2
 pydantic-settings==2.5.2
+# Serves the team pages' static files, Plotly.js among them, from the image.
+whitenoise==6.12.0
 # Serves the health gauges Prometheus scrapes (serve_metrics).
 prometheus_client==0.21.1

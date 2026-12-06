@@ -1,0 +1,18 @@
+{% extends "web/base.html" %}
+{% load static %}
+{% block title %}Objects{% endblock %}
+{% block content %}
+    <h1>Objects</h1>
+    <form id="search" class="search" role="search">
+      <label for="search-id">Find by diaObjectId</label>
+      <input id="search-id" name="dia_object_id" inputmode="numeric" pattern="[0-9]+" autocomplete="off" required>
+      <button type="submit">Search</button>
+      <button type="button" id="show-recent" hidden>Back to recent objects</button>
+    </form>
+    <p id="heading" class="subtle"></p>
+    <div id="results"><p class="message">Loading...</p></div>
+    <div id="pager" class="pager"></div>
+{% endblock %}
+{% block scripts %}
+  <script src="{% static 'web/objects.js' %}"></script>
+{% endblock %}

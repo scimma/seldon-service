@@ -1,0 +1,24 @@
+{% extends "web/base.html" %}
+{% load static %}
+{% block title %}Object {{ dia_object_id }}{% endblock %}
+{% block content %}
+    <h1>Object {{ dia_object_id }}</h1>
+    <div id="object" data-dia-object-id="{{ dia_object_id }}">
+      <p class="message">Loading...</p>
+    </div>
+    <div id="plot" class="plot" hidden></div>
+    <section id="selected" hidden>
+      <h2>Selected forecasts</h2>
+      <div id="selected-list"></div>
+    </section>
+    <section id="forecasts" hidden>
+      <h2>Forecasts by detection time</h2>
+      <p class="subtle">The most recent outcome and the most recent flux forecast from each deployment head are shown by default. Tick an earlier one to add it.</p>
+      <div id="forecast-list"></div>
+    </section>
+{% endblock %}
+{% block scripts %}
+  {# Plotly.js 3.7.0 (MIT license), from https://cdn.jsdelivr.net/npm/plotly.js-dist-min@3.7.0/plotly.min.js, identical to the npm package plotly.js-dist-min 3.7.0; served from this service. #}
+  <script src="{% static 'vendor/plotly.min.js' %}"></script>
+  <script src="{% static 'web/object.js' %}"></script>
+{% endblock %}

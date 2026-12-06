@@ -113,4 +113,8 @@ RUN mkdir /app
 COPY . /app
 WORKDIR /app
 
+# The team pages' static files, collected with hashed names into
+# STATIC_ROOT (outside /app) for WhiteNoise to serve.
+RUN python manage.py collectstatic --noinput
+
 CMD ["bash", "entrypoints/docker-entrypoint.app.sh"]

@@ -1,0 +1,12 @@
+{% extends "web/base.html" %}
+{% load static %}
+{% block title %}{% if night %}Night {{ night }}{% else %}Nights{% endif %}{% endblock %}
+{% block content %}
+    <h1>{% if night %}Night {{ night }}{% else %}Nights{% endif %}</h1>
+    {% if night %}<p><a href="/nights">Back to all nights</a></p>{% endif %}
+    <div id="nights" data-night="{{ night }}"><p class="message">Loading...</p></div>
+    <details id="definition" hidden><summary>How this is counted</summary><p></p></details>
+{% endblock %}
+{% block scripts %}
+  <script src="{% static 'web/nights.js' %}"></script>
+{% endblock %}

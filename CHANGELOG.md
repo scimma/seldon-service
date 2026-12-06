@@ -8,6 +8,27 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+### Added
+
+- Team pages for judging the model's forecasts: recent objects with search,
+  an object's light curve with each deployment's forecasts overlaid, the
+  forecast-versus-later-data comparison, and the nightly summary. They are
+  anonymous, read `/api/v0`, and load nothing from other hosts (Plotly.js
+  3.7.0 is served with the static files).
+- `/api/v0`, a read-only JSON API for the same data. Every response carries
+  `"api_status": "unstable"`. Each request runs read-only under a statement
+  timeout and a time budget (`SELDON_API_REQUEST_BUDGET_SECONDS`, default 5);
+  pages hold at most 200 rows and ranges at most 31 nights. Object ids are
+  strings.
+
+### Changed
+
+- `alert_report`, the pages, and the API share one set of queries
+  (`seldon.read`), so they report the same numbers. `alert_report`'s output
+  is unchanged.
+- The nightly summary counts outcomes from retired deployments too, so nights
+  forecast before a release change keep their numbers.
+
 ## [0.1.0] - 2026-12-06
 
 ### Added

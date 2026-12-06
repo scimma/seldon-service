@@ -1,0 +1,290 @@
+"""Views of the read-only JSON API.
+
+Each view checks its parameters, calls the read module, and returns its
+dictionary as JSON. Night ranges are given as ``from_night`` and
+``to_night`` (``YYYY-MM-DD``, inclusive, nights named as the read module
+names them); a missing ``to_night`` is the current night and a missing
+``from_night`` reaches back the endpoint's default number of nights. A
+range may span at most 31 nights. Lists page with ``limit`` (at most 200;
+larger values are lowered to 200) and ``offset``, and report their total.
+"""
+
+import re
+from datetime import date, timedelta
+
+from django.http import HttpRequest, HttpResponse
+from django.utils import timezone
+
+from seldon.api.guard import ApiError, api_endpoint, api_response
+from seldon.models import night_of
+from seldon.read.comparison import forecast_comparison
+from seldon.read.nights import nightly_summary
+from seldon.read.objects import object_detail, recent_objects, search_objects
+
+#: Nights the object list covers by default: the last 3.
+OBJECT_NIGHTS = 3
+
+#: Nights the comparison covers by default: the last 30.
+COMPARISON_NIGHTS = 30
+
+#: Nights the nightly summary covers by default: the last 14.
+SUMMARY_NIGHTS = 14
+
+#: The longest night range a request may ask for.
+MAX_NIGHTS = 31
+
+#: The default and largest page size of a list.
+DEFAULT_LIMIT = 50
+MAX_LIMIT = 200
+
+#: The largest value a Rubin identifier can take (a signed 64-bit integer).
+MAX_IDENTIFIER = 2**63 - 1
+
+DECIMAL = re.compile(r"[0-9]+")
+
+
+def _invalid(name: str, expected: str) -> ApiError:
+    """Build the error for a parameter that cannot be read.
+
+    Args:
+        name: The parameter's name.
+        expected: What it should have been.
+
+    Returns:
+        The ``invalid_parameter`` error.
+    """
+    return ApiError("invalid_parameter", f"{name} must be {expected}.")
+
+
+def _identifier(value: str, name: str) -> int:
+    """Read a Rubin identifier written in decimal.
+
+    Args:
+        value: The text.
+        name: The parameter's name, for the error.
+
+    Returns:
+        The identifier.
+
+    Raises:
+        ApiError: If it is not a decimal integer that fits in 64 bits.
+    """
+    if not DECIMAL.fullmatch(value) or int(value) > MAX_IDENTIFIER:
+        raise _invalid(name, "a decimal integer below 2^63")
+    return int(value)
+
+
+def _night(value: str, name: str) -> date:
+    """Read a night's name.
+
+    Args:
+        value: The text.
+        name: The parameter's name, for the error.
+
+    Returns:
+        The night.
+
+    Raises:
+        ApiError: If it is not a ``YYYY-MM-DD`` date.
+    """
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        raise _invalid(name, "a date written YYYY-MM-DD")
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise _invalid(name, "a date written YYYY-MM-DD") from None
+
+
+def _night_range(request: HttpRequest, default_nights: int) -> tuple[date, date]:
+    """Read the night range a request asks for.
+
+    Args:
+        request: The request.
+        default_nights: How many nights back a missing ``from_night`` reaches,
+            counting the last night.
+
+    Returns:
+        The first and last night, inclusive.
+
+    Raises:
+        ApiError: ``invalid_parameter`` for an unreadable or reversed range,
+            ``range_too_large`` for one over 31 nights.
+    """
+    given_to = request.GET.get("to_night")
+    to_night = (
+        night_of(timezone.now()) if given_to is None else _night(given_to, "to_night")
+    )
+    given_from = request.GET.get("from_night")
+    from_night = (
+        to_night - timedelta(days=default_nights - 1)
+        if given_from is None
+        else _night(given_from, "from_night")
+    )
+    if from_night > to_night:
+        raise _invalid("from_night", "on or before to_night")
+    if (to_night - from_night).days + 1 > MAX_NIGHTS:
+        raise ApiError(
+            "range_too_large",
+            f"A night range may span at most {MAX_NIGHTS} nights.",
+        )
+    return from_night, to_night
+
+
+def _count(request: HttpRequest, name: str, default: int) -> int:
+    """Read a non-negative whole-number parameter.
+
+    Args:
+        request: The request.
+        name: The parameter's name.
+        default: Its value when it is missing.
+
+    Returns:
+        The value.
+
+    Raises:
+        ApiError: If it is not a non-negative decimal integer.
+    """
+    value = request.GET.get(name)
+    if value is None:
+        return default
+    if not DECIMAL.fullmatch(value):
+        raise _invalid(name, "a non-negative integer")
+    return int(value)
+
+
+def _paging(request: HttpRequest) -> tuple[int, int]:
+    """Read a list's page.
+
+    Args:
+        request: The request.
+
+    Returns:
+        The page size, lowered to at most 200, and the offset.
+
+    Raises:
+        ApiError: If either is not a non-negative integer.
+    """
+    limit = min(_count(request, "limit", DEFAULT_LIMIT), MAX_LIMIT)
+    return limit, _count(request, "offset", 0)
+
+
+@api_endpoint
+def objects(request: HttpRequest) -> HttpResponse:
+    """List recently forecast objects, or find one by ``diaObjectId``.
+
+    With ``dia_object_id``, the object is searched for over all history and
+    night range and paging are ignored. Otherwise objects with a settled
+    outcome stored in the night range (the last 3 nights by default) are
+    listed, newest outcome first.
+
+    Args:
+        request: The request.
+
+    Returns:
+        The search result or the page of objects, with the total.
+    """
+    wanted = request.GET.get("dia_object_id")
+    if wanted is not None:
+        return api_response(search_objects(_identifier(wanted, "dia_object_id")))
+    from_night, to_night = _night_range(request, OBJECT_NIGHTS)
+    limit, offset = _paging(request)
+    return api_response(recent_objects(from_night, to_night, limit, offset))
+
+
+@api_endpoint
+def object_page(request: HttpRequest, dia_object_id: str) -> HttpResponse:
+    """Give one object's light curve and labeled outcomes.
+
+    Args:
+        request: The request.
+        dia_object_id: The ``diaObjectId`` from the path.
+
+    Returns:
+        The object's detail.
+
+    Raises:
+        ApiError: ``object_not_found`` (404) if it was never received.
+    """
+    found = object_detail(_identifier(dia_object_id, "dia_object_id"))
+    if found is None:
+        raise ApiError(
+            "object_not_found",
+            f"No object with diaObjectId {dia_object_id} has been received.",
+            status=404,
+        )
+    return api_response(found)
+
+
+@api_endpoint
+def comparison(request: HttpRequest) -> HttpResponse:
+    """Compare later measurements with the flux forecasts made before them.
+
+    The night range (the last 30 nights by default) selects forecasts by
+    their detection's observation night. The histograms cover every
+    compared measurement; the rows, largest absolute residual first, are
+    paged.
+
+    Args:
+        request: The request.
+
+    Returns:
+        The comparison, with one page of rows and their total.
+    """
+    from_night, to_night = _night_range(request, COMPARISON_NIGHTS)
+    limit, offset = _paging(request)
+    result = forecast_comparison(from_night, to_night)
+    rows = result.pop("rows")
+    return api_response(
+        {
+            **result,
+            "limit": limit,
+            "offset": offset,
+            "total": len(rows),
+            "rows": rows[offset : offset + limit],
+        }
+    )
+
+
+@api_endpoint
+def nights(request: HttpRequest) -> HttpResponse:
+    """Summarize intake and forecasting per night (the last 14 by default).
+
+    Args:
+        request: The request.
+
+    Returns:
+        The nightly summary.
+    """
+    from_night, to_night = _night_range(request, SUMMARY_NIGHTS)
+    return api_response(nightly_summary(from_night, to_night))
+
+
+@api_endpoint
+def night(request: HttpRequest, night_name: str) -> HttpResponse:
+    """Summarize intake and forecasting for one night.
+
+    Args:
+        request: The request.
+        night_name: The night, ``YYYY-MM-DD``, from the path.
+
+    Returns:
+        The definition and the night's figures, as the nightly summary
+        gives them.
+    """
+    which = _night(night_name, "night")
+    summary = nightly_summary(which, which)
+    return api_response({"definition": summary["definition"], **summary["nights"][0]})
+
+
+@api_endpoint
+def not_found(request: HttpRequest, path: str) -> HttpResponse:
+    """Answer a path under the API that names no endpoint.
+
+    Args:
+        request: The request.
+        path: The unmatched path.
+
+    Raises:
+        ApiError: ``not_found`` (404), always.
+    """
+    raise ApiError("not_found", "No API endpoint at this path.", status=404)

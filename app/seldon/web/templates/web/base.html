@@ -1,0 +1,23 @@
+{% load static %}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}SELDON{% endblock %} - SELDON forecasts</title>
+  <link rel="stylesheet" href="{% static 'web/site.css' %}">
+</head>
+<body>
+  <nav class="site-nav" aria-label="Pages">
+    <span class="site-name">SELDON forecasts</span>
+    <a href="/"{% if active == "objects" %} aria-current="page"{% endif %}>Objects</a>
+    <a href="/comparison"{% if active == "comparison" %} aria-current="page"{% endif %}>Forecast vs later data</a>
+    <a href="/nights"{% if active == "nights" %} aria-current="page"{% endif %}>Nights</a>
+    <span class="api-note">Data from the unstable API at <a href="/api/v0/objects">/api/v0/</a></span>
+  </nav>
+  <main>
+{% block content %}{% endblock %}
+  </main>
+  <script src="{% static 'web/common.js' %}"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,158 @@
+"""Read-only queries over the stored records, returning plain dictionaries.
+
+The ``alert_report`` command and the web API both call these, so they report
+the same numbers. Nothing here writes.
+
+Nights follow Rubin's dayObs, as the SCiMMA crossmatch service does: a night
+runs from 12:00 UTC to 12:00 UTC and is named by the date at its start.
+A detection's night comes from its observation time, an MJD in TAI, turned
+into UTC by subtracting the 37-second TAI-UTC offset in force since 2017.
+
+Light-curve fluxes are stored in nJy, whose AB zero point is 31.4. A
+forecast states the zero point of its own flux, so a forecast is converted
+to nJy through that zero point before it is set beside measurements.
+
+This module holds the helpers the query modules share.
+"""
+
+import math
+from datetime import UTC, date, datetime, timedelta
+
+from seldon.domain.intake.light_curve import LSST_ZERO_POINT
+from seldon.domain.intake.time_scales import TAI_MINUS_UTC_SECONDS
+from seldon.models import (
+    NIGHT_START,
+    HeadRefusal,
+    OutcomeClaim,
+    Product,
+    ProductFailure,
+)
+
+#: MJD zero, as a UTC time.
+MJD_EPOCH = datetime(1858, 11, 17, tzinfo=UTC)
+
+TAI_MINUS_UTC = timedelta(seconds=TAI_MINUS_UTC_SECONDS)
+
+#: The unit light-curve fluxes are stored in.
+FLUX_UNIT = "nJy"
+
+#: Claim states that settle an outcome, with the name each is counted under.
+SETTLED = {
+    OutcomeClaim.State.PRODUCT: "products",
+    OutcomeClaim.State.REFUSAL: "refusals",
+    OutcomeClaim.State.FAILURE: "failures",
+}
+
+
+def mjd_to_utc(mjd_tai: float) -> datetime:
+    """Turn an MJD on the TAI scale into a UTC time.
+
+    Args:
+        mjd_tai: The MJD, in TAI.
+
+    Returns:
+        The aware UTC datetime.
+    """
+    return MJD_EPOCH + timedelta(days=mjd_tai) - TAI_MINUS_UTC
+
+
+def utc_to_mjd(utc: datetime) -> float:
+    """Turn a UTC time into an MJD on the TAI scale.
+
+    Args:
+        utc: The aware time.
+
+    Returns:
+        The MJD, in TAI.
+    """
+    return (utc + TAI_MINUS_UTC - MJD_EPOCH) / timedelta(days=1)
+
+
+def night_start(night: date) -> datetime:
+    """Give the moment a night starts.
+
+    Args:
+        night: The night's name.
+
+    Returns:
+        12:00 UTC on that date.
+    """
+    return datetime(night.year, night.month, night.day, tzinfo=UTC) + NIGHT_START
+
+
+def iso(moment: datetime | None) -> str | None:
+    """Write a time as ISO 8601 in UTC.
+
+    Args:
+        moment: The time, or ``None``.
+
+    Returns:
+        The text, or ``None``.
+    """
+    return None if moment is None else moment.astimezone(UTC).isoformat()
+
+
+def percentile_value(values: list[float], percentile: float) -> float | None:
+    """Take a percentile by nearest rank.
+
+    Args:
+        values: The values, in any order.
+        percentile: The percentile, above 0 and at most 100.
+
+    Returns:
+        The smallest value with at least ``percentile`` percent of the values
+        at or below it, or ``None`` when there are no values.
+    """
+    if not values:
+        return None
+    ordered = sorted(values)
+    rank = max(1, math.ceil(percentile / 100 * len(ordered)))
+    return ordered[rank - 1]
+
+
+def settled_outcome(claim: OutcomeClaim) -> Product | HeadRefusal | ProductFailure:
+    """Return the product, refusal, or failure that settled a claim.
+
+    Args:
+        claim: A claim no longer due.
+
+    Returns:
+        Its outcome.
+    """
+    if claim.state == OutcomeClaim.State.PRODUCT:
+        return claim.product
+    if claim.state == OutcomeClaim.State.REFUSAL:
+        return claim.refusal
+    return claim.failure
+
+
+def deployment_label(package_name: str, package_version: str) -> str:
+    """Name a deployment the way reports print it.
+
+    Args:
+        package_name: The package's name.
+        package_version: Its version.
+
+    Returns:
+        The name and version, separated by a space.
+    """
+    return f"{package_name} {package_version}"
+
+
+def to_light_curve_unit(value: float, zero_point: float) -> float:
+    """Convert a flux at an AB zero point to the unit light curves are in.
+
+    A flux ``f`` at zero point ``z`` is the AB magnitude ``z - 2.5 log10 f``;
+    the same magnitude in nJy is ``f * 10 ** (0.4 * (31.4 - z))``. The
+    factor applies to a flux uncertainty the same way.
+
+    Args:
+        value: The flux or its uncertainty.
+        zero_point: The AB magnitude zero point it is given at.
+
+    Returns:
+        The same quantity in nJy.
+    """
+    if zero_point == LSST_ZERO_POINT:
+        return value
+    return value * 10 ** (0.4 * (LSST_ZERO_POINT - zero_point))

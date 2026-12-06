@@ -1,11 +1,14 @@
 """Django settings for the SELDON service.
 
-Framework settings only. The service's own settings are ``SELDON_``-prefixed
-pydantic settings under ``seldon.config``.
+Framework settings, plus the read API's request budget, which the API's
+guard reads per request. The service's other settings are
+``SELDON_``-prefixed pydantic settings under ``seldon.config``.
 """
 
 import os
 from pathlib import Path
+
+from django.core.exceptions import ImproperlyConfigured
 
 
 def resolve_app_version() -> str:
@@ -34,15 +37,43 @@ DEBUG = os.environ.get("DJANGO_DEBUG", "false").lower() == "true"
 ALLOWED_HOSTS = os.environ.get("DJANGO_ALLOWED_HOSTS", "*").split(",")
 
 INSTALLED_APPS = [
+    "django.contrib.staticfiles",
     "seldon",
+    "seldon.web",
 ]
 
+# WhiteNoise serves the collected static files, the vendored Plotly.js among
+# them, from the image: no CDN and no separate file server.
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.middleware.common.CommonMiddleware",
 ]
 
 ROOT_URLCONF = "seldon_project.urls"
+
+TEMPLATES = [
+    {
+        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "APP_DIRS": True,
+        "OPTIONS": {"context_processors": []},
+    }
+]
+
+STATIC_URL = "static/"
+
+# Outside /app, so the development stack's bind mount of the source over
+# /app does not hide the files the image collected at build time.
+STATIC_ROOT = Path(os.environ.get("DJANGO_STATIC_ROOT") or "/srv/seldon/static")
+
+# Hashed names let WhiteNoise mark files cacheable forever; compressed copies
+# are served to clients that accept them.
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "staticfiles": {
+        "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"
+    },
+}
 
 WSGI_APPLICATION = "seldon_project.wsgi.application"
 
@@ -80,3 +111,31 @@ LOGGING = {
         },
     },
 }
+
+
+def resolve_api_budget() -> float:
+    """Resolve the read API's per-request time budget from the environment.
+
+    It bounds both each database statement (Postgres's ``statement_timeout``)
+    and the request's wall-clock time.
+
+    Returns:
+        ``SELDON_API_REQUEST_BUDGET_SECONDS``, or 5 seconds when unset or
+        empty.
+
+    Raises:
+        ImproperlyConfigured: If the value is not a positive number.
+    """
+    text = os.environ.get("SELDON_API_REQUEST_BUDGET_SECONDS") or "5"
+    try:
+        budget = float(text)
+    except ValueError:
+        budget = 0.0
+    if not budget > 0 or budget == float("inf"):
+        raise ImproperlyConfigured(
+            "SELDON_API_REQUEST_BUDGET_SECONDS must be a positive number of seconds"
+        )
+    return budget
+
+
+API_REQUEST_BUDGET_SECONDS = resolve_api_budget()
