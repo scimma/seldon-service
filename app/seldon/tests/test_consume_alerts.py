@@ -39,6 +39,7 @@ from seldon.infrastructure.brokers.base import (
 from seldon.infrastructure.brokers.kafka import KafkaBrokerAdapter
 from seldon.infrastructure.brokers.parsers import parse_alert
 from seldon.management.commands.consume_alerts import IntakeConsumer
+from seldon.models import Delivery as StoredDelivery
 from seldon.models import (
     Detection,
     IntakeLagCount,
@@ -775,20 +776,36 @@ class BatchIntakeTests(TestCase):
         def crash(polled: Polled) -> None:
             raise SimulatedCrash()
 
+        # The Babamul delivery stays pending, and each start sweeps pending
+        # detections held seven days. The consumers' clock is the alerts' own
+        # time, so the sweep keeps it whatever day the test runs.
+        clock = FakeClock(RECEIVED)
         crashing = FakeAdapter(stream, batch=3, on_ack=crash)
         with self.assertLogs("seldon", level="WARNING"):
             with self.assertRaises(SimulatedCrash):
-                IntakeConsumer([crashing], THRESHOLDS, intake(), poll_timeout=0.0).run()
+                IntakeConsumer(
+                    [crashing], THRESHOLDS, intake(), poll_timeout=0.0, clock=clock
+                ).run()
         self.assertEqual(IntakeSkip.objects.count(), 2)
         self.assertEqual(lag_count_total(), 3)
+        stored = list(StoredDelivery.objects.values_list("pk", flat=True))
+        self.assertEqual(len(stored), 1)
 
         restarted: IntakeConsumer
         adapter = FakeAdapter(stream, batch=3, on_exhausted=lambda: restarted.stop())
-        restarted = IntakeConsumer([adapter], THRESHOLDS, intake(), poll_timeout=0.0)
+        restarted = IntakeConsumer(
+            [adapter], THRESHOLDS, intake(), poll_timeout=0.0, clock=clock
+        )
         restarted.run()
 
         self.assertEqual(adapter.commits, [3])
         self.assertEqual(IntakeSkip.objects.count(), 2)
+        self.assertEqual(
+            list(StoredDelivery.objects.values_list("pk", flat=True)),
+            stored,
+            "the delivery stored before the crash must be the one kept; one "
+            "lost in between is stored and counted again",
+        )
         self.assertEqual(lag_count_total(), 3)
 
     def test_unstorable_value_in_the_third_alert_is_a_skip_inside_the_batch(
