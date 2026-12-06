@@ -22,7 +22,17 @@ them needs admin rights on the repository.
 1. **GitLab deploy token.** In GitLab, open `ncsa-caps-rse/seldon-k8s-gitops`,
    then Settings > Repository > Deploy tokens > Add token. Name it
    `seldon-service-ci`, leave the expiry empty or set one you will track, and
-   tick only `write_registry`. Copy the username and the token shown once.
+   tick `read_registry` and `write_registry`, nothing else. Copy the username
+   and the token shown once. GitLab cannot change a deploy token's scopes
+   later; a token with the wrong scopes has to be replaced.
+
+   Both scopes are needed even though the project is public. Before it writes
+   a tag, the client checks which layers and tags already exist, and the
+   registry counts those checks as pulls. A token with `write_registry` alone
+   is granted `push` but not `pull`: it logs in and uploads layers, then the
+   tag write fails with `insufficient_scope: authorization failed` (from
+   buildx) or `denied: requested access to the resource is denied` (from
+   `docker push`).
 2. **seldon_core read token.** In GitHub, open Settings > Developer settings >
    Fine-grained tokens > Generate new token. Resource owner:
    `skai-institute`. Repository access: only

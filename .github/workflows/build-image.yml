@@ -12,8 +12,10 @@ name: Build and publish images
 #
 # Required GitHub Actions secrets (see docs/guides/releasing.md):
 #   GITLAB_REGISTRY_USER    the deploy token username
-#   GITLAB_REGISTRY_TOKEN   a GitLab deploy token scoped write_registry on
-#                           ncsa-caps-rse/seldon-k8s-gitops
+#   GITLAB_REGISTRY_TOKEN   a GitLab deploy token on
+#                           ncsa-caps-rse/seldon-k8s-gitops scoped
+#                           read_registry AND write_registry; a push also
+#                           pulls, so write_registry alone fails at the tag
 #   SELDON_CORE_READ_TOKEN  a fine-grained GitHub token with read-only Contents
 #                           access to skai-institute/Transient-Foundation-Model
 #                           alone; the forecaster build installs seldon_core
