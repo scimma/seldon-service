@@ -340,12 +340,16 @@ heartbeat age.
 
 ## 7. Memory and threads
 
-- **Memory:** budget about 2 GB per worker process. The reference package
-  measures 1.6 to 1.8 GB resident (the model loads once per process); see
+- **Memory:** measure your model's peak at a full batch of
+  `SELDON_WORKER_BATCH_SIZE` detections with the longest light curves intake
+  allows (400 days), not one object. The reference package loads its model in
+  about 0.95 GiB and then needs about 0.55 GiB more per detection in the call,
+  because its forecast grid grows with the light curve: 3.1 GiB at a batch of
+  4 and 5.3 GiB at 8. See
   [docs/solutions/ml-runtime/seldon-cpu-viability.md](../solutions/ml-runtime/seldon-cpu-viability.md).
   Replicas of one forecaster each load the model, so multiply by
   `SELDON_FORECASTER_REPLICAS`. Tell the service team your model's footprint
-  in the hand-off note.
+  and the batch size it was measured at in the hand-off note.
 - **Threads:** torch's default thread pool is sized to the host's cores, and a
   CPU quota then makes forecasts 15 to 40 times slower. Pin the pool to the
   container's CPU limit. The reference package reads `SELDON_TORCH_THREADS`
