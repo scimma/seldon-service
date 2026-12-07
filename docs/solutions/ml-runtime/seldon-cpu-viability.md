@@ -3,7 +3,7 @@ title: SELDON forecasts on CPU - viability and observation floor
 date: 2026-10-05
 module: ml-runtime
 problem_type: performance
-tags: [seldon, cpu, torch, threads, latency, checkpoint]
+tags: [seldon, cpu, torch, threads, latency, checkpoint, memory, oom, batch-size]
 ---
 
 # SELDON forecasts on CPU - viability and observation floor
@@ -49,8 +49,45 @@ the bar, but runs 15-40x slower than it should.
 - Cost split: checkpoint load (model, data module, experiment, weights) takes
   0.8-1.0 s once per process. Every forecast above is forward pass plus
   post-processing.
-- Peak resident memory (`VmHWM`) is 1.6-1.8 GB per process. That bounds workers per
-  container: budget about 2 GB each.
+- Peak resident memory (`VmHWM`) was 1.6-1.8 GB per process on this run's small
+  evaluation grids (N+64 points). That figure does not hold for the service's
+  default grid; see "Memory grows with batch times grid" below.
+
+## Memory grows with batch times grid
+
+Added 2026-12-07, after the DEV forecaster was OOM-killed every few minutes
+against a 3 GiB limit sized from the figure above.
+
+The forward pass's memory grows with the number of objects in one `predict` call
+times each object's evaluation grid. The observation count barely matters. The
+service's default flux-forecast grid is daily from an object's first point to 60
+days past its last, in all 6 LSST bands, so a year-long light curve gives about
+2,500 grid points and intake's 400-day span cap gives 2,766. The worker sends up
+to `SELDON_WORKER_BATCH_SIZE` detections per call (default 8).
+
+Measured in the 0.2.0 forecaster image on 2 CPUs, 2 threads (`ru_maxrss` after
+one forecast call; the checkpoint alone is about 0.95 GiB):
+
+| Objects per call | Grid points each | Peak | Per-object time |
+|---|---|---|---|
+| 1 | 2,502 | 1.5 GiB | 0.31 s |
+| 2 | 2,502 | 2.0 GiB | 0.23 s |
+| 4 | 2,502 | 3.0 GiB | 0.18 s |
+| 8 | 2,502 | 4.9 GiB | 0.15 s |
+| 8 | 966 (100-day span) | 2.5 GiB | |
+| 4 | 2,766 (400-day cap) | 3.1 GiB | |
+| 8 | 2,766 (400-day cap) | 5.3 GiB | |
+
+- Budget about 0.95 GiB plus 0.55 GiB per object at the span cap, and size the
+  container's memory and `SELDON_WORKER_BATCH_SIZE` together.
+- 8 objects of 50 points peak the same as 8 of 300, and 25 varied forecasts in
+  one process stay flat at about 1.06 GiB: it is the grid, not a leak.
+- Light curves lengthen as the survey ages, so a size that fits early in a
+  season can stop fitting later in it.
+- How it shows when undersized: each fresh batch is OOM-killed, the restarted
+  worker retries the lapsed detections one at a time (which fit), and then the
+  next fresh batch dies. Sampled container memory stays well under the limit,
+  because the peak lasts less than a scrape interval.
 
 ## The thread trap
 

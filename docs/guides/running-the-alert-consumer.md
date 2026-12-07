@@ -372,7 +372,7 @@ several consumer processes share the live partitions. Give each the same
 
 **Who creates the database:** process 0 creates and migrates it (honouring `--replace`). The others wait up to five minutes for it to exist and be fully migrated, so start process 0 first. With `--replace`, process 0 drops the old database with `FORCE`. A process that attached to the old database before the drop therefore fails at once instead of writing into it, and you restart that process.
 
-**CPU:** each process has its own CPU limit, as live consumer processes do. A replay process loads no model; only the forecasters you drain it with do (about 2 GB each).
+**CPU:** each process has its own CPU limit, as live consumer processes do. A replay process loads no model; only the forecasters you drain it with do (about 0.95 GiB each plus about 0.55 GiB per detection in a batch; see `docs/solutions/ml-runtime/seldon-cpu-viability.md`).
 
 ### Comparing two replays
 
