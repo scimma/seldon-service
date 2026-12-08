@@ -498,11 +498,13 @@ class IntakeConsumer:
         The refresh holds its own lock, so another consumer refreshing never
         delays this one's sweep or silence check; when another holds it the
         refresh is skipped until the next interval. Each refresh stops taking
-        new objects at its time cap, leaving the rest for the next.
+        new objects at its time cap, leaving the rest for the next. A database
+        error in the refresh is logged and the refresh waits for the next
+        interval, so a fault in the comparison never stops intake; an outage
+        that also affects intake is handled by intake's own backoff.
 
         Returns:
-            ``False`` when a database error stopped the refresh; it is
-            retried on the next cycle.
+            ``True``; the refresh never stops the cycle.
         """
         now = self._clock()
         if self._next_refresh is not None and now < self._next_refresh:
@@ -517,7 +519,6 @@ class IntakeConsumer:
                 return True
             logger.exception("Database error refreshing the forecast comparison")
             self._reset_connection()
-            return False
         self._next_refresh = now + self._refresh_interval
         return True
 

@@ -272,3 +272,25 @@ class RefreshLockTests(TransactionTestCase):
             cursor.execute("SELECT pg_try_advisory_lock(%s)", [REFRESH_LOCK_KEY])
             self.assertTrue(cursor.fetchone()[0])
             cursor.execute("SELECT pg_advisory_unlock(%s)", [REFRESH_LOCK_KEY])
+
+
+class RefreshTimeCapTests(TestCase):
+    """The time cap counts object work, not the scan for changed objects."""
+
+    def test_slow_scan_still_leaves_time_for_objects(self) -> None:
+        """When finding changed objects alone takes longer than the cap, the
+        refresh warns and still computes objects within the cap."""
+        deployment = make_deployment("1.0.0")
+        make_forecast(
+            1, 11, deployment, 61000.0, [61000.0, 61010.0], [100.0] * 2, [10.0] * 2
+        )
+        observe(1, 61003.0, 110.0)
+        ticks = iter([0.0] + [20.0] * 10)
+
+        with self.assertLogs("seldon.comparison.refresh", "WARNING") as logs:
+            result = refresh_comparison(
+                NOW, timedelta(seconds=10), monotonic=lambda: next(ticks)
+            )
+
+        self.assertEqual((result.refreshed, result.pending), (1, 0))
+        self.assertTrue(any("over the" in line for line in logs.output))

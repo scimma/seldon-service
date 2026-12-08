@@ -15,9 +15,10 @@ a refresh ends with nothing left to compute.
 
 import logging
 import time
+from collections import defaultdict, deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from django.db import DatabaseError, connection, models, transaction
@@ -51,6 +52,9 @@ REFRESH_LOCK_KEY = 0x5E1D0_C0A9E
 MANY_FORECASTS = 200
 
 Fingerprint = tuple[int, int, int, int]
+
+#: A per-night count's key: forecast night, band and histogram bin.
+CountKey = tuple[date, str, int]
 
 
 @dataclass(frozen=True)
@@ -125,13 +129,15 @@ def _refresh(
 
     Args:
         now: The time to record as the last update.
-        time_cap: Stop taking new objects once this much time has passed.
+        time_cap: Stop taking new objects once this much time has passed
+            computing objects; the scan for changed objects comes first and
+            is not counted, so every refresh can make progress.
         monotonic: The clock the time cap is measured on.
 
     Returns:
         What was done.
     """
-    started = monotonic()
+    scan_started = monotonic()
     state = _current_state()
     current = _current_fingerprints()
     stored = {
@@ -144,22 +150,31 @@ def _refresh(
             "point_max_id",
         )
     }
-    pending = sorted(
-        object_id
-        for object_id, fingerprint in current.items()
-        if stored.get(object_id) != fingerprint
+    left = deque(
+        sorted(
+            object_id
+            for object_id, fingerprint in current.items()
+            if stored.get(object_id) != fingerprint
+        )
     )
     gone = sorted(set(stored) - set(current))
+    started = monotonic()
+    if started - scan_started >= time_cap.total_seconds():
+        logger.warning(
+            "Comparison refresh: finding changed objects took %.1f s, over the "
+            "%.1f s time cap",
+            started - scan_started,
+            time_cap.total_seconds(),
+        )
     refreshed = failed = rows = 0
     for object_id in gone:
         with transaction.atomic():
             _replace_rows(object_id, [])
             ComparisonFingerprint.objects.filter(dia_object_id=object_id).delete()
-    left = list(pending)
     while left:
         if monotonic() - started >= time_cap.total_seconds():
             break
-        object_id = left.pop(0)
+        object_id = left.popleft()
         try:
             with transaction.atomic():
                 written = _refresh_object(object_id, current[object_id], now)
@@ -177,7 +192,7 @@ def _refresh(
         state.updated_at = now
         state.save(update_fields=["complete", "updated_at"])
     logger.info(
-        "Comparison refresh: %d refreshed, %d failed, %d rows, %d pending, " "%.1f s",
+        "Comparison refresh: %d refreshed, %d failed, %d rows, %d pending, %.1f s",
         refreshed,
         failed,
         rows,
@@ -228,7 +243,11 @@ def _current_fingerprints() -> dict[int, Fingerprint]:
     )
     found = {row["object_id"]: (row["count"], row["max_id"]) for row in products}
     points = (
-        LightCurvePoint.objects.filter(dia_object_id__in=list(found))
+        LightCurvePoint.objects.filter(
+            dia_object_id__in=Product.objects.filter(
+                output_kind=OutputKind.FLUX_SERIES
+            ).values("claim__detection__rubin_object__dia_object_id")
+        )
         .values("dia_object_id")
         .annotate(count=models.Count("id"), max_id=models.Max("id"))
     )
@@ -324,12 +343,11 @@ def _replace_rows(object_id: int, rows: list[ComparedRow]) -> None:
         rows: Its new rows.
     """
     old = ComparisonRow.objects.filter(dia_object_id=object_id)
-    deltas: dict[tuple[Any, str, int], int] = {}
+    deltas: defaultdict[CountKey, int] = defaultdict(int)
     for row in old.values("forecast_night", "band", "bin").annotate(
         count=models.Count("id")
     ):
-        key = (row["forecast_night"], row["band"], row["bin"])
-        deltas[key] = deltas.get(key, 0) - row["count"]
+        deltas[(row["forecast_night"], row["band"], row["bin"])] -= row["count"]
     old.delete()
     ComparisonRow.objects.bulk_create(
         ComparisonRow(
@@ -351,12 +369,11 @@ def _replace_rows(object_id: int, rows: list[ComparedRow]) -> None:
         for row in rows
     )
     for row in rows:
-        key = (row.forecast_night, row.band, row.bin)
-        deltas[key] = deltas.get(key, 0) + 1
+        deltas[(row.forecast_night, row.band, row.bin)] += 1
     _add_counts(deltas)
 
 
-def _add_counts(deltas: dict[tuple[Any, str, int], int]) -> None:
+def _add_counts(deltas: dict[CountKey, int]) -> None:
     """Apply count changes, dropping counts that reach zero.
 
     Args:
@@ -364,14 +381,14 @@ def _add_counts(deltas: dict[tuple[Any, str, int], int]) -> None:
     """
     table = ComparisonCount._meta.db_table
     changed = sorted((key, delta) for key, delta in deltas.items() if delta)
+    if not changed:
+        return
     with connection.cursor() as cursor:
-        for (night, band, bin_), delta in changed:
-            cursor.execute(
-                f"INSERT INTO {table} (forecast_night, band, bin, count) "
-                "VALUES (%s, %s, %s, %s) "
-                "ON CONFLICT (forecast_night, band, bin) "
-                f"DO UPDATE SET count = {table}.count + EXCLUDED.count",
-                [night, band, bin_, delta],
-            )
-    if changed:
-        ComparisonCount.objects.filter(count__lte=0).delete()
+        cursor.executemany(
+            f"INSERT INTO {table} (forecast_night, band, bin, count) "
+            "VALUES (%s, %s, %s, %s) "
+            "ON CONFLICT (forecast_night, band, bin) "
+            f"DO UPDATE SET count = {table}.count + EXCLUDED.count",
+            [[night, band, bin_, delta] for (night, band, bin_), delta in changed],
+        )
+    ComparisonCount.objects.filter(count__lte=0).delete()

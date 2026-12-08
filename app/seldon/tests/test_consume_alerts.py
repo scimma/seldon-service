@@ -1247,20 +1247,20 @@ class ComparisonRefreshScheduleTests(TestCase):
             ],
         )
 
-    def test_database_error_in_refresh_backs_off_and_intake_resumes(self) -> None:
-        """A database error refreshing the comparison stops the cycle and
-        backs off as any intake database error does; the next cycle refreshes
-        again and the loop goes on polling."""
+    def test_database_error_in_refresh_does_not_stop_intake(self) -> None:
+        """A database error refreshing the comparison is logged and the
+        refresh waits for its next interval; the cycle goes on to poll the
+        brokers without the outage backoff."""
         with (
             mock.patch(
-                self.REFRESH, side_effect=[OperationalError("database is down"), None]
+                self.REFRESH, side_effect=OperationalError("comparison table broken")
             ) as refresh,
             self.assertLogs("seldon.consumer", "ERROR"),
         ):
-            _, sleeps = self.run_idle(2, timedelta(seconds=1))
+            _, sleeps = self.run_idle(3, timedelta(seconds=1))
 
-        self.assertEqual(refresh.call_count, 2)
-        self.assertEqual(sleeps[0], 1.0)
+        self.assertEqual(refresh.call_count, 1)
+        self.assertNotIn(1.0, sleeps)
 
 
 class OnceRefusingConsumer(FakeConsumer):
