@@ -8,13 +8,15 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-08
+
 ### Fixed
 
 - The Nights page and `/api/v0/nights` failed with `query_too_expensive` once
   a night held tens of thousands of products: the latency figures built a
   Django model instance for every product, claim, detection and delivery, one
   night at a time, and ran past the request time budget. They now read plain
-  rows once for the whole night range; the figures are unchanged (#32).
+  rows once for the whole night range; the figures are unchanged (#32, #35).
 
 ## [0.2.2] - 2026-12-08
 
