@@ -8,6 +8,17 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-08
+
+### Fixed
+
+- A broker that had never committed had no
+  `seldon_broker_last_commit_age_seconds` series, so the broker-silence alert
+  could never fire for it. The consumer now records its start as the
+  last-commit time of each enabled broker that no consumer has committed
+  yet, so that broker's silence is measured from then. A real commit is never
+  overwritten (#27).
+
 ## [0.2.0] - 2026-12-06
 
 ### Added
