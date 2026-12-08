@@ -8,7 +8,9 @@ functions. These need the compose ``db`` service; run them with
 
 from datetime import date
 
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 
 from seldon.models import (
     Detection,
@@ -159,6 +161,20 @@ class NightlySummaryTests(TestCase):
         self.assertEqual(len(nights), 9)
         self.assertEqual(nights[0]["night"], "2026-11-12")
         self.assertEqual(nights[-1]["night"], "2026-11-20")
+
+    def test_query_count_does_not_grow_with_the_range(self) -> None:
+        """Nine nights cost the same queries as the one night with a product.
+
+        Latency is read for the whole range at once, not night by night; a
+        per-night pass put a busy DEV range over the API's time budget
+        (scimma/seldon-service#32).
+        """
+        with CaptureQueriesContext(connection) as one_night:
+            nightly_summary(N13, N13)
+        with CaptureQueriesContext(connection) as nine_nights:
+            nightly_summary(N12, N20)
+
+        self.assertEqual(len(nine_nights), len(one_night))
 
     def test_reversed_range_is_an_error(self) -> None:
         """A first night after the last is refused."""

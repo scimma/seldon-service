@@ -35,6 +35,11 @@ A period when a broker's stream could not be read. It is **confirmed** when the 
 ### Intake lag
 The time from a broker publishing an alert to the consumer committing the stored work for it, kept as counts per broker, night and lag bucket. The counts survive the deletion of the deliveries they describe.
 
+### Product latency
+The time from a broker publishing the triggering **Delivery** of a **Detection** to a model deployment storing a product for it; unlike **Intake lag**, it covers the forecast as well as intake, and it is computed from stored rows when a report asks for it rather than kept as counts.
+
+The triggering delivery is the **Qualifying broker**'s delivery when the detection was its object's qualifying event at the moment it became owed, and otherwise the earliest-received delivery. Some products are counted apart rather than measured: replays (the delivery arrived more than the silence period after it was published), deliveries without a publication time, detections with no delivery left, and re-forecasts (the same deployment had already stored an outcome for the detection before this product was owed). A product is assigned to the **Night** in which it was stored.
+
 ## Model integration
 
 ### Model package
