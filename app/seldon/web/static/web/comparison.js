@@ -3,7 +3,9 @@
  * measurements fell from the most recent flux forecast before them, in
  * units of the forecast's uncertainty, above a table of the measurements
  * with the largest absolute residual first. The sample note from the API
- * says which objects the sample can include.
+ * says which objects the sample can include. The comparison is computed
+ * ahead of time: the page says when it was last updated, and while it is
+ * first being built it says so instead of showing an empty comparison.
  */
 "use strict";
 
@@ -111,12 +113,20 @@
       note.hidden = false;
       definition.querySelector("p").textContent = body.definition;
       definition.hidden = false;
-      status.replaceChildren(
+      const lines = [
         el("p", {
           class: "subtle",
           text: "Forecasts for detections observed on the nights " + body.from_night + " to " + body.to_night + ".",
-        })
-      );
+        }),
+      ];
+      if (body.updated_at) {
+        lines.push(el("p", { class: "subtle", text: "Last updated " + utc(body.updated_at) + "." }));
+      }
+      status.replaceChildren(...lines);
+      if (body.building) {
+        message(rowsBox, "The comparison is still being built; check back in a few minutes.");
+        return;
+      }
       if (body.total === 0) {
         message(rowsBox, "No later measurements to compare with a forecast in these nights.");
         return;

@@ -14,6 +14,7 @@ from django.http import HttpResponse
 from django.test import TestCase, override_settings
 
 from seldon.api.guard import run_guarded
+from seldon.comparison.refresh import refresh_all
 from seldon.models import IntakeLagCount, LightCurvePoint, RubinObject
 from seldon.tests.test_alert_report import (
     CLASSES,
@@ -294,6 +295,7 @@ class ComparisonEndpointTests(TestCase):
         )
         observe(9009, 61001.5, 130.0)
         observe(9009, 61002.0, 110.0)
+        refresh_all(datetime(2026, 11, 16, 7, 55, tzinfo=UTC))
 
     def test_rows_are_paged_and_histograms_are_whole(self) -> None:
         """With ``limit=1`` the largest residual is the one row given, the
@@ -326,6 +328,57 @@ class ComparisonEndpointTests(TestCase):
         self.assertEqual(
             (body["from_night"], body["to_night"]), ("2026-10-17", "2026-11-15")
         )
+
+    def test_response_says_when_it_was_last_updated(self) -> None:
+        """A complete comparison gives the time its last refresh finished
+        and is not being built."""
+        body = get(
+            self.client, "comparison", from_night="2025-11-15", to_night="2025-11-25"
+        ).json()
+
+        self.assertEqual(body["updated_at"], "2026-11-16T07:55:00+00:00")
+        self.assertFalse(body["building"])
+        self.assertEqual((body["limit"], body["offset"]), (50, 0))
+
+    def test_offset_skips_rows_in_order(self) -> None:
+        """Offset 1 gives the second-largest residual, +1."""
+        body = get(
+            self.client,
+            "comparison",
+            from_night="2025-11-15",
+            to_night="2025-11-25",
+            offset="1",
+        ).json()
+
+        (row,) = body["rows"]
+        self.assertAlmostEqual(row["residual"], 1.0)
+        self.assertEqual(body["total"], 2)
+
+
+class ComparisonBuildingTests(TestCase):
+    """``comparison`` before the stored comparison is first built."""
+
+    def test_comparison_not_yet_built_says_so_and_gives_no_rows(self) -> None:
+        """With a forecast stored but no refresh run, the response says it is
+        being built and gives no rows, total or histograms."""
+        make_forecast(
+            9010,
+            92,
+            make_deployment("1.0.0"),
+            61000.0,
+            [61001.0, 61003.0],
+            [100.0, 100.0],
+            [10.0, 10.0],
+        )
+        observe(9010, 61001.5, 130.0)
+
+        body = get(
+            self.client, "comparison", from_night="2025-11-15", to_night="2025-11-25"
+        ).json()
+
+        self.assertTrue(body["building"])
+        self.assertIsNone(body["updated_at"])
+        self.assertEqual((body["rows"], body["total"], body["histograms"]), ([], 0, []))
 
 
 class GuardTests(ApiTestCase):

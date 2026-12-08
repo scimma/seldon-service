@@ -1,7 +1,8 @@
 """Tests for the forecast-versus-later-data comparison.
 
 Each test builds an object with flux forecasts and later measurements, works
-the expected residual out by hand, and checks the comparison's rows. Times
+the expected residual out by hand, and checks the comparison's rows as the
+API reads them: refreshed into the stored comparison, then read back. Times
 are MJD TAI; MJD 61000 falls on the night of 20 November 2025. These need
 the compose ``db`` service; run them with ``run/seldonctl slim_dev test``.
 """
@@ -18,7 +19,8 @@ from seldon.models import (
     Product,
     RubinObject,
 )
-from seldon.read.comparison import forecast_comparison
+from seldon.comparison.refresh import refresh_all
+from seldon.read.comparison import stored_comparison
 from seldon.tests.test_alert_report import (
     FLUX,
     REFERENCE,
@@ -103,6 +105,22 @@ def observe(dia_object_id: int, mjd: float, flux: float, band: str = "g") -> Non
     )
 
 
+def comparison(
+    from_night: date | None = None, to_night: date | None = None
+) -> dict[str, Any]:
+    """Refresh the stored comparison and read all of it back.
+
+    Args:
+        from_night: The first night, or ``None`` for no lower bound.
+        to_night: The last night, or ``None`` for no upper bound.
+
+    Returns:
+        The comparison, with every row on one page.
+    """
+    refresh_all()
+    return stored_comparison(from_night, to_night, limit=10_000, offset=0)
+
+
 def rows_of(result: dict[str, Any], dia_object_id: int) -> list[dict[str, Any]]:
     """Pick one object's rows out of a comparison.
 
@@ -139,7 +157,7 @@ class ForecastComparisonTests(TestCase):
         )
         observe(1, 61001.0, 165.0)
 
-        (row,) = rows_of(forecast_comparison(), 1)
+        (row,) = rows_of(comparison(), 1)
 
         self.assertEqual(row["band"], "g")
         self.assertEqual(row["observed_mjd"], 61001.0)
@@ -168,7 +186,7 @@ class ForecastComparisonTests(TestCase):
         observe(2, 61001.0, 130.0)
         observe(2, 61002.0, 70.0)
 
-        rows = rows_of(forecast_comparison(), 2)
+        rows = rows_of(comparison(), 2)
 
         self.assertEqual([round(r["residual"], 9) for r in rows], [3.0, -3.0])
 
@@ -185,7 +203,7 @@ class ForecastComparisonTests(TestCase):
         )
         observe(3, 61003.0, 150.0)
 
-        self.assertEqual(rows_of(forecast_comparison(), 3), [])
+        self.assertEqual(rows_of(comparison(), 3), [])
 
     def test_band_the_forecast_does_not_cover_is_skipped(self) -> None:
         """A forecast in g says nothing about an r measurement."""
@@ -200,7 +218,7 @@ class ForecastComparisonTests(TestCase):
         )
         observe(4, 61001.0, 150.0, band="r")
 
-        self.assertEqual(rows_of(forecast_comparison(), 4), [])
+        self.assertEqual(rows_of(comparison(), 4), [])
 
     def test_only_the_latest_earlier_forecast_is_used(self) -> None:
         """Forecasts from packets ending at 61000 (100 +/- 10) and 61004
@@ -226,7 +244,7 @@ class ForecastComparisonTests(TestCase):
         )
         observe(5, 61005.0, 300.0)
 
-        (row,) = rows_of(forecast_comparison(), 5)
+        (row,) = rows_of(comparison(), 5)
 
         self.assertEqual(row["forecast_dia_source_id"], 52)
         self.assertAlmostEqual(row["residual"], 0.0)
@@ -255,7 +273,7 @@ class ForecastComparisonTests(TestCase):
         )
         observe(6, 61002.0, 110.0)
 
-        (row,) = rows_of(forecast_comparison(), 6)
+        (row,) = rows_of(comparison(), 6)
 
         self.assertEqual(row["forecast_dia_source_id"], 61)
         self.assertAlmostEqual(row["residual"], 1.0)
@@ -274,7 +292,7 @@ class ForecastComparisonTests(TestCase):
         observe(7, 60999.0, 90.0)
         observe(7, 61000.0, 100.0)
 
-        self.assertEqual(rows_of(forecast_comparison(), 7), [])
+        self.assertEqual(rows_of(comparison(), 7), [])
 
     def test_zero_uncertainty_is_skipped(self) -> None:
         """A forecast with no uncertainty cannot give a residual."""
@@ -289,7 +307,7 @@ class ForecastComparisonTests(TestCase):
         )
         observe(8, 61001.0, 150.0)
 
-        self.assertEqual(rows_of(forecast_comparison(), 8), [])
+        self.assertEqual(rows_of(comparison(), 8), [])
 
     def test_forecast_flux_is_converted_through_its_zero_point(self) -> None:
         """A forecast of 1.5 +/- 0.15 at zero point 26.4 is 150 +/- 15 nJy,
@@ -306,7 +324,7 @@ class ForecastComparisonTests(TestCase):
         )
         observe(9, 61001.0, 165.0)
 
-        (row,) = rows_of(forecast_comparison(), 9)
+        (row,) = rows_of(comparison(), 9)
 
         self.assertAlmostEqual(row["forecast_flux"], 150.0)
         self.assertAlmostEqual(row["forecast_flux_err"], 15.0)
@@ -345,7 +363,7 @@ class ForecastComparisonTests(TestCase):
             light_curve={"points": [{"band": "g", "time": 61000.0}]}
         )
 
-        rows = rows_of(forecast_comparison(), 10)
+        rows = rows_of(comparison(), 10)
 
         self.assertEqual(
             sorted((r["deployment"], round(r["residual"], 9)) for r in rows),
@@ -380,7 +398,7 @@ class ForecastComparisonTests(TestCase):
         )
         observe(12, 61001.0, 160.0, band="r")
 
-        result = forecast_comparison()
+        result = comparison()
 
         self.assertEqual(
             [round(r["residual"], 9) for r in result["rows"]], [6.0, -3.0, 1.0]
@@ -411,8 +429,8 @@ class ForecastComparisonTests(TestCase):
         )
         observe(13, 61001.0, 110.0)
 
-        inside = forecast_comparison(date(2025, 11, 20), date(2025, 11, 20))
-        outside = forecast_comparison(date(2025, 11, 21), date(2025, 11, 22))
+        inside = comparison(date(2025, 11, 20), date(2025, 11, 20))
+        outside = comparison(date(2025, 11, 21), date(2025, 11, 22))
 
         self.assertEqual(len(rows_of(inside, 13)), 1)
         self.assertEqual(rows_of(outside, 13), [])
@@ -420,6 +438,39 @@ class ForecastComparisonTests(TestCase):
 
     def test_result_states_the_sample_limit(self) -> None:
         """The comparison says it covers only detections brokers delivered."""
-        note = forecast_comparison()["note"]
+        note = comparison()["note"]
 
         self.assertIn("brokers delivered", note)
+
+    def test_a_newer_forecast_after_the_range_takes_the_measurement(self) -> None:
+        """A forecast observed on the night of 20 November 2025 and a newer
+        one on the night of 22 November both end before a measurement on 23
+        November; the measurement is scored against the newer one, so it
+        appears in a range holding 22 November and not in one ending on 20
+        November."""
+        make_forecast(
+            14,
+            141,
+            self.deployment,
+            61000.0,
+            [61000.0, 61010.0],
+            [100.0, 100.0],
+            [10.0, 10.0],
+        )
+        make_forecast(
+            14,
+            142,
+            self.deployment,
+            61002.0,
+            [61002.0, 61010.0],
+            [100.0, 100.0],
+            [10.0, 10.0],
+        )
+        observe(14, 61003.0, 110.0)
+
+        past = comparison(date(2025, 11, 20), date(2025, 11, 20))
+        later = comparison(date(2025, 11, 22), date(2025, 11, 22))
+
+        self.assertEqual(rows_of(past, 14), [])
+        (row,) = rows_of(later, 14)
+        self.assertEqual(row["forecast_dia_source_id"], 142)
