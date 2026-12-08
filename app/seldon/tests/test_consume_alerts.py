@@ -41,6 +41,7 @@ from seldon.infrastructure.brokers.parsers import parse_alert
 from seldon.management.commands.consume_alerts import IntakeConsumer
 from seldon.models import Delivery as StoredDelivery
 from seldon.models import (
+    ConsumerLastCommit,
     Detection,
     IntakeLagCount,
     IntakeSkip,
@@ -1081,6 +1082,72 @@ class IntakeConsumerTests(TestCase):
                 datetime(2026, 11, 13, 0, 10, tzinfo=UTC),
             ),
         )
+
+    def test_broker_never_committed_gets_a_baseline_at_start(self) -> None:
+        """No consumer has ever committed from Fink. Starting the consumer
+        records its start as Fink's last-commit time, so the broker-silence
+        gauge has a series for Fink before its first commit, and the alert
+        on it can fire if Fink never delivers."""
+        start = datetime(2026, 11, 13, 12, 0, tzinfo=UTC)
+
+        self.silent_run(start, polls=1, step=timedelta(minutes=10))
+
+        self.assertEqual(ConsumerLastCommit.latest(["fink"]), {"fink": start})
+
+    def test_baseline_leaves_an_earlier_commit_alone(self) -> None:
+        """Another instance committed from Fink yesterday. Starting the
+        consumer adds no baseline: Fink's silence still counts from that
+        commit."""
+        earlier = datetime(2026, 11, 12, 6, 0, tzinfo=UTC)
+        ConsumerLastCommit.record("fink", "host-a-1", earlier)
+
+        self.silent_run(
+            datetime(2026, 11, 13, 12, 0, tzinfo=UTC),
+            polls=1,
+            step=timedelta(minutes=10),
+        )
+
+        self.assertEqual(ConsumerLastCommit.objects.count(), 1)
+        self.assertEqual(ConsumerLastCommit.latest(["fink"]), {"fink": earlier})
+
+    def test_baseline_is_retried_after_a_database_error(self) -> None:
+        """The database is down when the consumer starts. It backs off once
+        without polling, and records Fink's baseline once the database is
+        back."""
+        start = datetime(2026, 11, 13, 12, 0, tzinfo=UTC)
+        outage = {"on": True}
+        sleeps: list[float] = []
+        consumer: IntakeConsumer
+        adapter = FakeAdapter(
+            FakeStream("fink", []), on_exhausted=lambda: consumer.stop()
+        )
+
+        def sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            self.assertEqual(adapter.polls, 0)
+            outage["on"] = False
+
+        def fail_queries(execute, sql, params, many, context):  # noqa: ANN001
+            if outage["on"] and "SAVEPOINT" not in sql.upper():
+                raise OperationalError("database is down")
+            return execute(sql, params, many, context)
+
+        consumer = IntakeConsumer(
+            [adapter],
+            THRESHOLDS,
+            intake(),
+            poll_timeout=0.0,
+            clock=FakeClock(start),
+            sleep=sleep,
+        )
+        with (
+            connection.execute_wrapper(fail_queries),
+            self.assertLogs("seldon", level="WARNING"),
+        ):
+            consumer.run()
+
+        self.assertEqual(len(sleeps), 1)
+        self.assertEqual(ConsumerLastCommit.latest(["fink"]), {"fink": start})
 
     def test_pending_detection_past_seven_days_is_swept(self) -> None:
         """Babamul's recorded alerts leave their detections pending. A

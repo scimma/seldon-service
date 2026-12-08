@@ -5,9 +5,11 @@ outcomes being stored, so every gauge is read from the database when
 Prometheus scrapes. Each one answers a question an alert rule asks:
 
 - Has a broker gone quiet? Seconds since each broker's latest consumer
-  commit. It keeps growing whether the broker stopped sending or the consumer
-  stopped running, which a stream-gap record cannot show: the consumer writes
-  one only when it notices silence, and nothing at all once it has died.
+  commit, or, before its first, since a consumer started reading it (the
+  consumer records that baseline). It keeps growing whether the broker
+  stopped sending or the consumer stopped running, which a stream-gap record
+  cannot show: the consumer writes one only when it notices silence, and
+  nothing at all once it has died.
 - Is it night? Whether now falls in the configured Rubin observing window,
   so a quiet broker is alarming only when alerts are expected.
 - Is forecasting keeping up? The age of the oldest due outcome per live
