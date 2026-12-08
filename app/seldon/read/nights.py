@@ -11,7 +11,7 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from django.db.models import Max, QuerySet
 from django.utils import timezone
@@ -313,60 +313,103 @@ def _coverage_counts(counts: Counter) -> dict[str, Any]:
     }
 
 
+class DeliveryTimes(NamedTuple):
+    """A delivery as the latency report reads it.
+
+    Attributes:
+        broker: The broker that delivered it.
+        received_at: When the consumer received it.
+        published_at: When the broker published it, or ``None``.
+    """
+
+    broker: str
+    received_at: datetime
+    published_at: datetime | None
+
+
 def _latency_groups(
-    since: datetime | None, until: datetime | None
+    since: datetime | None, until: datetime | None, per_night: bool = False
 ) -> tuple[list[dict[str, Any]], timedelta]:
     """Measure publish-to-stored latency of products, per deployment head.
+
+    Rows are read as tuples, not model instances, and each detection's
+    qualifying event is read as its two keys: a busy night holds tens of
+    thousands of products, and building a model instance for each product,
+    claim, detection and delivery took longer than an API request's time
+    budget (scimma/seldon-service#32).
 
     Args:
         since: Only products stored at or after this time, or ``None``.
         until: Only products stored before this time, or ``None``.
+        per_night: Whether to group by the night each product was stored
+            in, as well as by deployment head.
 
     Returns:
-        Per deployment head, in package name, version and head order: the
-        deployment, the head, the products counted, those left out by
-        reason, and the latencies measured in minutes, in all and by
+        Per deployment head (and night, when ``per_night``), in package
+        name, version and head order: the deployment, the head, the night
+        (``None`` unless ``per_night``), the products counted, those left
+        out by reason, and the latencies measured in minutes, in all and by
         triggering broker. Also the silence period that marks a replay.
     """
     silence = timedelta(minutes=get_intake_settings().silence_minutes)
-    products = Product.objects.select_related(
-        "claim__detection", "claim__deployment"
-    ).only(
-        "stored_at",
-        "claim__head",
-        "claim__created_at",
-        "claim__detection__dia_source_id",
-        "claim__detection__qualification",
-        "claim__deployment__package_name",
-        "claim__deployment__package_version",
-    )
+    products = Product.objects.all()
     if since is not None:
         products = products.filter(stored_at__gte=since)
     if until is not None:
         products = products.filter(stored_at__lt=until)
-    products = list(products.order_by("stored_at", "pk"))
-    detection_ids = {product.claim.detection_id for product in products}
+    rows = list(
+        products.order_by("stored_at", "pk").values_list(
+            "stored_at",
+            "claim__head",
+            "claim__created_at",
+            "claim__detection_id",
+            "claim__deployment_id",
+            "claim__detection__dia_source_id",
+            "claim__detection__qualification__qualifying_event__dia_source_id",
+            "claim__detection__qualification__qualifying_event__broker",
+        )
+    )
+    detection_ids = products.values("claim__detection_id")
 
-    deliveries: dict[int, list[Delivery]] = defaultdict(list)
-    for delivery in Delivery.objects.filter(detection_id__in=detection_ids).order_by(
-        "received_at", "pk"
+    deliveries: dict[int, list[DeliveryTimes]] = defaultdict(list)
+    for detection_id, broker, received_at, published_at in (
+        Delivery.objects.filter(detection_id__in=detection_ids)
+        .order_by("received_at", "pk")
+        .values_list("detection_id", "broker", "received_at", "published_at")
     ):
-        deliveries[delivery.detection_id].append(delivery)
-    earlier_outcomes: dict[tuple[int, int], list[datetime]] = defaultdict(list)
+        deliveries[detection_id].append(
+            DeliveryTimes(broker, received_at, published_at)
+        )
+    first_outcome: dict[tuple[int, int], datetime] = {}
     for model in (Product, HeadRefusal, ProductFailure):
         for detection_id, deployment_id, stored_at in model.objects.filter(
             claim__detection_id__in=detection_ids
         ).values_list("claim__detection_id", "claim__deployment_id", "stored_at"):
-            earlier_outcomes[(detection_id, deployment_id)].append(stored_at)
+            key = (detection_id, deployment_id)
+            if key not in first_outcome or stored_at < first_outcome[key]:
+                first_outcome[key] = stored_at
+    deployments = ModelDeployment.objects.filter(
+        pk__in=products.values("claim__deployment_id")
+    ).in_bulk()
 
-    groups: dict[tuple[int, str], dict[str, Any]] = {}
-    for product in products:
-        claim = product.claim
+    groups: dict[tuple[date | None, int, str], dict[str, Any]] = {}
+    for (
+        stored_at,
+        head,
+        created_at,
+        detection_id,
+        deployment_id,
+        dia_source_id,
+        event_dia_source_id,
+        event_broker,
+    ) in rows:
+        night = night_of(stored_at) if per_night else None
         group = groups.setdefault(
-            (claim.deployment_id, claim.head),
+            (night, deployment_id, head),
             {
-                "deployment": claim.deployment,
-                "head": claim.head,
+                "deployment": deployments[deployment_id],
+                "head": head,
+                "night": night,
                 "products": 0,
                 "excluded": Counter(
                     {
@@ -382,21 +425,25 @@ def _latency_groups(
         )
         group["products"] += 1
         excluded = group["excluded"]
-        if any(
-            stored < claim.created_at
-            for stored in earlier_outcomes[(claim.detection_id, claim.deployment_id)]
-        ):
+        first = first_outcome.get((detection_id, deployment_id))
+        if first is not None and first < created_at:
             excluded["reforecast"] += 1
             continue
-        trigger = _triggering_delivery(claim.detection, deliveries[claim.detection_id])
+        trigger = _triggering_delivery(
+            dia_source_id,
+            event_dia_source_id,
+            event_broker,
+            deliveries[detection_id],
+        )
         if trigger is None:
             excluded["no_delivery"] += 1
-        elif trigger.published_at is None:
+            continue
+        if trigger.published_at is None:
             excluded["no_published_at"] += 1
         elif trigger.received_at - trigger.published_at > silence:
             excluded["replayed"] += 1
         else:
-            minutes = (product.stored_at - trigger.published_at) / timedelta(minutes=1)
+            minutes = (stored_at - trigger.published_at) / timedelta(minutes=1)
             group["latencies"].append(minutes)
             group["by_broker"][trigger.broker].append(minutes)
 
@@ -467,12 +514,18 @@ def latency(
 
 
 def _triggering_delivery(
-    detection: Detection, deliveries: list[Delivery]
-) -> Delivery | None:
+    dia_source_id: int,
+    event_dia_source_id: int | None,
+    event_broker: str | None,
+    deliveries: list[DeliveryTimes],
+) -> DeliveryTimes | None:
     """Find the delivery that triggered a detection's outcomes.
 
     Args:
-        detection: The detection.
+        dia_source_id: The detection's ``diaSourceId``.
+        event_dia_source_id: The ``diaSourceId`` of the qualifying event
+            recorded when it became owed, or ``None``.
+        event_broker: That event's broker, or ``None``.
         deliveries: Its deliveries, earliest received first.
 
     Returns:
@@ -480,10 +533,9 @@ def _triggering_delivery(
         object's qualifying event when it became owed, otherwise the
         earliest-received delivery; ``None`` if there is none.
     """
-    event = (detection.qualification or {}).get("qualifying_event") or {}
-    if event.get("dia_source_id") == detection.dia_source_id:
+    if event_dia_source_id == dia_source_id:
         for delivery in deliveries:
-            if delivery.broker == event.get("broker"):
+            if delivery.broker == event_broker:
                 return delivery
     return deliveries[0] if deliveries else None
 
@@ -694,6 +746,14 @@ def nightly_summary(from_night: date, to_night: date) -> dict[str, Any]:
         night["night"]: night
         for night in coverage(from_night, to_night, include_retired=True)["nights"]
     }
+    latency_groups, _ = _latency_groups(
+        night_start(from_night),
+        night_start(to_night + timedelta(days=1)),
+        per_night=True,
+    )
+    groups_of: dict[date, list[dict[str, Any]]] = defaultdict(list)
+    for group in latency_groups:
+        groups_of[group["night"]].append(group)
 
     nights = []
     night = from_night
@@ -709,9 +769,6 @@ def nightly_summary(from_night: date, to_night: date) -> dict[str, Any]:
             }
             for head in (found["heads"] if found else [])
         ]
-        groups, _ = _latency_groups(
-            night_start(night), night_start(night + timedelta(days=1))
-        )
         nights.append(
             {
                 "night": night.isoformat(),
@@ -731,7 +788,7 @@ def nightly_summary(from_night: date, to_night: date) -> dict[str, Any]:
                         "median_minutes": percentile_value(group["latencies"], 50),
                         "p90_minutes": percentile_value(group["latencies"], 90),
                     }
-                    for group in groups
+                    for group in groups_of[night]
                 ],
             }
         )
