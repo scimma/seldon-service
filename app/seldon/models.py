@@ -624,13 +624,17 @@ class ConsumerLastCommit(models.Model):
     the others take its alerts. The silence check therefore reads each
     broker's latest commit across every instance here, not one process's
     own activity. Each batch updates its instance's row inside the batch's
-    transaction, just before it commits.
+    transaction, just before it commits. A broker no instance has ever
+    committed gets a baseline row when a consumer starts reading it (see
+    ``baseline``), so its silence is measured from then rather than not at
+    all.
 
     Attributes:
         broker: The configured broker name.
         instance: The consumer instance: host name and process id.
         committed_at: When that instance's latest batch from the broker
-            committed, on the consumer's clock.
+            committed, on the consumer's clock; for a baseline row, when the
+            instance started reading the broker.
     """
 
     broker = models.CharField(max_length=64)
@@ -660,6 +664,31 @@ class ConsumerLastCommit(models.Model):
             update_conflicts=True,
             unique_fields=["broker", "instance"],
             update_fields=["committed_at"],
+        )
+
+    @classmethod
+    def baseline(cls, brokers: list[str], instance: str, started: datetime) -> None:
+        """Record a start time for each broker no instance has committed yet.
+
+        Without a row a broker has no last-commit age at all, so a broker
+        that never delivers could never be reported silent. A broker that
+        already has a row, from any instance, is left alone.
+
+        Args:
+            brokers: The configured broker names the instance reads.
+            instance: The consumer instance.
+            started: When the instance started reading them.
+        """
+        committed = set(
+            cls.objects.filter(broker__in=brokers).values_list("broker", flat=True)
+        )
+        cls.objects.bulk_create(
+            [
+                cls(broker=broker, instance=instance, committed_at=started)
+                for broker in brokers
+                if broker not in committed
+            ],
+            ignore_conflicts=True,
         )
 
     @classmethod

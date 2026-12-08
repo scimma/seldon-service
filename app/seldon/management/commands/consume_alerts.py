@@ -34,10 +34,12 @@ per transaction, never held across cycles, so a dropped connection cannot
 silently keep or lose it. Each batch records its instance's last commit for
 its broker (``ConsumerLastCommit``), and the silence check reads each
 broker's latest commit across every instance, so a process that holds none
-of a broker's partitions records no false gap. A broker commit refused
-because a rebalance revoked the partition leaves the batch to be redelivered
-to the partition's new reader; its work is already stored, and the
-redelivery stores nothing twice.
+of a broker's partitions records no false gap. A broker no instance has ever
+committed gets the consumer's start as a baseline in that record, so the
+broker-silence gauge has a series for it before its first commit. A broker
+commit refused because a rebalance revoked the partition leaves the batch to
+be redelivered to the partition's new reader; its work is already stored,
+and the redelivery stores nothing twice.
 
 SIGTERM or SIGINT stops the process after the batch in hand is committed
 and acknowledged.
@@ -276,6 +278,7 @@ class IntakeConsumer:
         self._backoff = BACKOFF_START
         self._unsaved_gaps: list[StreamGapReport] = []
         self._next_sweep: datetime | None = None
+        self._baselined = False
         self._before_cycle = before_cycle
         self._finished = finished
         self._timer = timer or StageTimer()
@@ -330,7 +333,8 @@ class IntakeConsumer:
         logger.info("Consumer stopped")
 
     def _cycle(self, brokers: list[_Broker]) -> int | None:
-        """Sweep if due, store gaps, read each broker once, check silence.
+        """Record baselines, sweep if due, store gaps, read each broker once,
+        check silence.
 
         Each broker is polled without waiting, unless alerts it returned
         earlier are still queued (a database error left them unacknowledged):
@@ -343,7 +347,11 @@ class IntakeConsumer:
             How many alerts the cycle had to handle, polled or still queued;
             ``None`` when a database error stopped the cycle.
         """
-        if not self._sweep_if_due() or not self._store_gaps():
+        if (
+            not self._record_baselines(brokers)
+            or not self._sweep_if_due()
+            or not self._store_gaps()
+        ):
             return None
         taken = 0
         for broker in brokers:
@@ -405,6 +413,36 @@ class IntakeConsumer:
         if not result.acknowledge:
             self._reset_connection()
         return result.acknowledge
+
+    def _record_baselines(self, brokers: list[_Broker]) -> bool:
+        """Give each broker no instance has committed a last-commit time, once.
+
+        The broker-silence gauge is read from the last-commit record, so a
+        broker that has never committed would have no series and could never
+        be reported silent. Its baseline is this consumer's start, the same
+        floor the consumer's own silence check uses.
+
+        Args:
+            brokers: Every broker read.
+
+        Returns:
+            ``False`` when a database error kept the baselines unrecorded;
+            they are tried again on the next cycle.
+        """
+        if self._baselined or not brokers:
+            return True
+        try:
+            ConsumerLastCommit.baseline(
+                [broker.adapter.name for broker in brokers],
+                self._instance,
+                min(broker.started for broker in brokers),
+            )
+        except DatabaseError:
+            logger.exception("Database error recording broker baselines")
+            self._reset_connection()
+            return False
+        self._baselined = True
+        return True
 
     def _sweep_if_due(self) -> bool:
         """Sweep pending detections at start and every sweep interval.
