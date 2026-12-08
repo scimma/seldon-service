@@ -708,3 +708,123 @@ class ConsumerLastCommit(models.Model):
             .annotate(latest=models.Max("committed_at"))
         )
         return {row["broker"]: row["latest"] for row in rows}
+
+
+class ComparisonRow(models.Model):
+    """One later measurement compared with the forecast made before it.
+
+    Rows are derived data: the comparison refresh rebuilds an object's rows
+    whenever its forecasts or measurements change. Each row copies what it
+    shows, so reading the comparison never joins back to detections, points
+    or forecast payloads. It holds no reference to the light-curve point, so
+    deleting a point is never blocked by a stored comparison.
+
+    Attributes:
+        dia_object_id: The object's ``diaObjectId``.
+        band: The measurement's band.
+        observed_mjd: When the measurement was observed, MJD TAI.
+        observed_flux: The measured flux, nJy.
+        observed_flux_err: Its uncertainty, nJy.
+        deployment: The deployment whose forecast it is compared with.
+        head: That forecast's head.
+        forecast_dia_source_id: The forecast detection's ``diaSourceId``.
+        forecast_night: The night the forecast detection was observed.
+        forecast_flux: The forecast flux at the measurement, nJy.
+        forecast_flux_err: The forecast uncertainty there, nJy.
+        residual: Observed minus forecast, over the forecast uncertainty.
+        abs_residual: The residual's absolute value, for ordering.
+        bin: The residual's histogram bin; ``-1`` below the plotted range and
+            the bin count above it.
+    """
+
+    dia_object_id = models.BigIntegerField()
+    band = models.CharField(max_length=8)
+    observed_mjd = models.FloatField()
+    observed_flux = models.FloatField()
+    observed_flux_err = models.FloatField()
+    deployment = models.ForeignKey(ModelDeployment, on_delete=models.PROTECT)
+    head = models.CharField(max_length=64)
+    forecast_dia_source_id = models.BigIntegerField()
+    forecast_night = models.DateField()
+    forecast_flux = models.FloatField()
+    forecast_flux_err = models.FloatField()
+    residual = models.FloatField()
+    abs_residual = models.FloatField()
+    bin = models.IntegerField()
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["dia_object_id"], name="seldon_comparison_object"),
+            models.Index(
+                models.F("abs_residual").desc(),
+                models.F("id").asc(),
+                name="seldon_comparison_worst",
+            ),
+            models.Index(fields=["forecast_night"], name="seldon_comparison_night"),
+        ]
+
+
+class ComparisonCount(models.Model):
+    """How many stored comparison rows fall in one night, band and bin.
+
+    Kept in step with :class:`ComparisonRow` by the comparison refresh, so a
+    request totals and draws histograms from at most a few hundred counts
+    per night rather than from every stored row.
+
+    Attributes:
+        forecast_night: The forecast detection's night.
+        band: The measurement's band.
+        bin: The histogram bin, as on :class:`ComparisonRow`.
+        count: How many rows.
+    """
+
+    forecast_night = models.DateField()
+    band = models.CharField(max_length=8)
+    bin = models.IntegerField()
+    count = models.IntegerField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["forecast_night", "band", "bin"],
+                name="unique_comparison_count_per_night_band_bin",
+            )
+        ]
+
+
+class ComparisonFingerprint(models.Model):
+    """What an object's comparison rows were computed from.
+
+    The refresh recomputes an object when its current fingerprint differs.
+    Ids come from sequences, so any new forecast or point raises a largest
+    id and any deletion lowers a count.
+
+    Attributes:
+        dia_object_id: The object's ``diaObjectId``.
+        product_count: How many flux forecasts it had.
+        product_max_id: The largest of their ids.
+        point_count: How many light-curve points it had.
+        point_max_id: The largest of their ids.
+        refreshed_at: When its rows were last computed.
+    """
+
+    dia_object_id = models.BigIntegerField(unique=True)
+    product_count = models.IntegerField()
+    product_max_id = models.BigIntegerField()
+    point_count = models.IntegerField()
+    point_max_id = models.BigIntegerField()
+    refreshed_at = models.DateTimeField()
+
+
+class ComparisonState(models.Model):
+    """The stored comparison's rules version and freshness; one row.
+
+    Attributes:
+        rules_version: The comparison rules the stored rows follow.
+        complete: Whether every object has been computed under those rules.
+        updated_at: When a refresh last ended with nothing left to compute.
+    """
+
+    rules_version = models.IntegerField()
+    complete = models.BooleanField(default=False)
+    updated_at = models.DateTimeField(null=True, blank=True)

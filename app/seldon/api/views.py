@@ -17,7 +17,7 @@ from django.utils import timezone
 
 from seldon.api.guard import ApiError, api_endpoint, api_response
 from seldon.models import night_of
-from seldon.read.comparison import forecast_comparison
+from seldon.read.comparison import stored_comparison
 from seldon.read.nights import nightly_summary
 from seldon.read.objects import object_detail, recent_objects, search_objects
 
@@ -219,10 +219,13 @@ def object_page(request: HttpRequest, dia_object_id: str) -> HttpResponse:
 def comparison(request: HttpRequest) -> HttpResponse:
     """Compare later measurements with the flux forecasts made before them.
 
-    The night range (the last 30 nights by default) selects forecasts by
-    their detection's observation night. The histograms cover every
-    compared measurement; the rows, largest absolute residual first, are
-    paged.
+    The comparison is computed ahead of time; this reads one page of it.
+    The night range (the last 30 nights by default) selects measurements by
+    the observation night of the forecast each is compared with. The
+    histograms cover every compared measurement in the range; the rows,
+    largest absolute residual first, are paged. The response says when the
+    comparison was last updated and, while it is first being built, that it
+    is not ready yet.
 
     Args:
         request: The request.
@@ -232,15 +235,11 @@ def comparison(request: HttpRequest) -> HttpResponse:
     """
     from_night, to_night = _night_range(request, COMPARISON_NIGHTS)
     limit, offset = _paging(request)
-    result = forecast_comparison(from_night, to_night)
-    rows = result.pop("rows")
     return api_response(
         {
-            **result,
+            **stored_comparison(from_night, to_night, limit, offset),
             "limit": limit,
             "offset": offset,
-            "total": len(rows),
-            "rows": rows[offset : offset + limit],
         }
     )
 

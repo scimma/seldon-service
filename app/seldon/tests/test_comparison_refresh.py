@@ -1,0 +1,274 @@
+"""Tests for keeping the stored forecast comparison in step with the data.
+
+They store forecasts and measurements with the comparison tests' helpers,
+which write rows directly as intake and forecasting would, then refresh and
+read the stored rows back. Times are MJD TAI; MJD 61000 falls on the night
+of 20 November 2025. These need the compose ``db`` service; run them with
+``run/seldonctl slim_dev test``.
+"""
+
+from datetime import UTC, datetime, timedelta
+from unittest import mock
+
+from django.db import connection, connections
+from django.test import TestCase, TransactionTestCase
+
+from seldon.comparison import refresh
+from seldon.comparison.refresh import (
+    REFRESH_LOCK_KEY,
+    refresh_all,
+    refresh_comparison,
+)
+from seldon.intake.engine import process_delivery, sweep_pending
+from seldon.models import (
+    ComparisonCount,
+    ComparisonRow,
+    ComparisonState,
+    Detection,
+    LightCurvePoint,
+    Product,
+)
+from seldon.read.comparison import stored_comparison
+from seldon.tests.test_alert_report import FLUX, make_deployment, make_outcome
+from seldon.tests.test_intake_engine import (
+    ABOVE,
+    OBJECT_ID,
+    RECEIVED,
+    THRESHOLDS,
+    delivery,
+    source_id,
+)
+from seldon.tests.test_read_comparison import make_forecast, observe
+
+NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+
+
+def residuals(dia_object_id: int) -> list[tuple[int, float]]:
+    """The stored rows of one object, as forecast detection and residual.
+
+    Args:
+        dia_object_id: The object.
+
+    Returns:
+        Each row's forecast ``diaSourceId`` and rounded residual, in
+        observation order.
+    """
+    return [
+        (row.forecast_dia_source_id, round(row.residual, 9))
+        for row in ComparisonRow.objects.filter(dia_object_id=dia_object_id).order_by(
+            "observed_mjd"
+        )
+    ]
+
+
+def counted() -> int:
+    """How many rows the per-night counts add up to.
+
+    Returns:
+        The sum of every stored count.
+    """
+    return sum(ComparisonCount.objects.values_list("count", flat=True))
+
+
+class RefreshTests(TestCase):
+    """Which objects a refresh recomputes, and what it stores."""
+
+    def setUp(self) -> None:
+        """One deployment, and an object with a forecast and one later
+        measurement 1 sigma above it."""
+        self.deployment = make_deployment("1.0.0")
+        make_forecast(
+            1, 11, self.deployment, 61000.0, [61000.0, 61010.0], [100.0] * 2, [10.0] * 2
+        )
+        observe(1, 61003.0, 110.0)
+
+    def test_newer_forecast_takes_over_the_measurement(self) -> None:
+        """After a refresh the measurement is compared with forecast 11; a
+        newer forecast ending at 61002 (110 nJy) takes it over on the next
+        refresh."""
+        refresh_all(NOW)
+        self.assertEqual(residuals(1), [(11, 1.0)])
+
+        make_forecast(
+            1, 12, self.deployment, 61002.0, [61002.0, 61010.0], [110.0] * 2, [10.0] * 2
+        )
+        refresh_all(NOW)
+
+        self.assertEqual(residuals(1), [(12, 0.0)])
+        self.assertEqual(counted(), 1)
+
+    def test_deleted_measurement_loses_its_row_and_count(self) -> None:
+        """Deleting a compared point and refreshing removes its row and its
+        histogram count, because the object's point count changed."""
+        refresh_all(NOW)
+        LightCurvePoint.objects.filter(dia_object_id=1).delete()
+
+        refresh_all(NOW)
+
+        self.assertEqual(residuals(1), [])
+        self.assertEqual(counted(), 0)
+
+    def test_state_is_building_until_a_refresh_drains_everything(self) -> None:
+        """Before any refresh the comparison is not complete; after one that
+        computes every object it is, with the refresh time as last update."""
+        self.assertTrue(stored_comparison(None, None, 10, 0)["building"])
+
+        result = refresh_all(NOW)
+
+        self.assertTrue(result.complete)
+        state = ComparisonState.objects.get()
+        self.assertTrue(state.complete)
+        self.assertEqual(state.updated_at, NOW)
+
+    def test_refresh_without_changes_recomputes_nothing(self) -> None:
+        """A second refresh with no new data recomputes no object."""
+        refresh_all(NOW)
+
+        self.assertEqual(refresh_all(NOW).refreshed, 0)
+
+    def test_new_point_recomputes_only_its_object(self) -> None:
+        """A new measurement of object 1 recomputes object 1 and not object
+        2."""
+        make_forecast(
+            2, 21, self.deployment, 61000.0, [61000.0, 61010.0], [100.0] * 2, [10.0] * 2
+        )
+        refresh_all(NOW)
+        observe(1, 61004.0, 120.0)
+
+        result = refresh_all(NOW)
+
+        self.assertEqual(result.refreshed, 1)
+        self.assertEqual(residuals(1), [(11, 1.0), (11, 2.0)])
+
+    def test_earlier_point_added_as_another_is_deleted_is_noticed(self) -> None:
+        """A point observed before the object's newest, added in the same
+        interval as another point is deleted, keeps the point count the same
+        and the newest observation unchanged, yet is still compared."""
+        observe(1, 61005.0, 130.0)
+        refresh_all(NOW)
+        LightCurvePoint.objects.filter(dia_object_id=1, observed_mjd=61003.0).delete()
+        observe(1, 61001.0, 90.0)
+
+        refresh_all(NOW)
+
+        self.assertEqual(residuals(1), [(11, -1.0), (11, 3.0)])
+
+    def test_time_cap_leaves_objects_for_the_next_refresh(self) -> None:
+        """With no time to spare a refresh computes nothing and leaves the
+        comparison building; the next one finishes it."""
+        result = refresh_comparison(NOW, timedelta(0))
+
+        self.assertEqual((result.refreshed, result.pending), (0, 1))
+        self.assertFalse(ComparisonState.objects.get().complete)
+        self.assertEqual(residuals(1), [])
+
+        refresh_all(NOW)
+        self.assertEqual(residuals(1), [(11, 1.0)])
+
+    def test_new_rules_version_rebuilds_the_comparison(self) -> None:
+        """When the rules version changes the stored comparison is cleared,
+        reads as building, and is rebuilt by the next refresh."""
+        refresh_all(NOW)
+
+        with mock.patch.object(refresh, "RULES_VERSION", 2):
+            result = refresh_comparison(NOW, timedelta(0))
+            self.assertEqual(ComparisonState.objects.get().rules_version, 2)
+            self.assertFalse(ComparisonState.objects.get().complete)
+            self.assertEqual((ComparisonRow.objects.count(), counted()), (0, 0))
+            self.assertEqual(result.pending, 1)
+
+            refresh_all(NOW)
+
+        self.assertEqual(residuals(1), [(11, 1.0)])
+
+    def test_object_that_fails_is_skipped_and_others_still_refresh(self) -> None:
+        """An object whose payload cannot be read is logged and left; the
+        other object is refreshed and the comparison still completes."""
+        make_forecast(
+            2, 21, self.deployment, 61000.0, [61000.0, 61010.0], [100.0] * 2, [10.0] * 2
+        )
+        observe(2, 61003.0, 120.0)
+        Product.objects.filter(claim__detection__dia_source_id=11).update(
+            payload={"broken": True}
+        )
+
+        with self.assertLogs("seldon.comparison.refresh", "ERROR"):
+            result = refresh_all(NOW)
+
+        self.assertEqual((result.refreshed, result.failed), (1, 1))
+        self.assertTrue(result.complete)
+        self.assertEqual(residuals(2), [(21, 2.0)])
+        self.assertEqual(residuals(1), [])
+
+
+class SweepInvariantTests(TestCase):
+    """The pending sweep never removes a compared measurement."""
+
+    def test_sweep_of_a_discarded_early_detection_leaves_rows_unchanged(
+        self,
+    ) -> None:
+        """Fink qualifies night 1 and Babamul delivers night 0, which the
+        sweep later discards with its point. Night 1's forecast compares the
+        measurement Fink delivers on night 2; its stored row is the same after
+        the sweep and a refresh."""
+        process_delivery(delivery(1, "fink", ABOVE), THRESHOLDS)
+        process_delivery(delivery(0, "babamul", previous=()), THRESHOLDS)
+        forecast = Detection.objects.get(dia_source_id=source_id(1))
+        start = forecast.observed_mjd
+        claim = make_outcome(
+            forecast,
+            make_deployment("1.0.0"),
+            FLUX,
+            "product",
+            NOW,
+            payload={
+                "times": [start, start + 10],
+                "bands": [["lsst", "r"]] * 2,
+                "flux": [100.0, 100.0],
+                "flux_err": [10.0, 10.0],
+                "zero_point": 31.4,
+            },
+        )
+        Product.objects.filter(claim=claim).update(
+            light_curve={"points": [{"band": "r", "time": start}]}
+        )
+        process_delivery(delivery(2, "fink", ABOVE), THRESHOLDS)
+        refresh_all(NOW)
+        before = residuals(OBJECT_ID)
+
+        swept = sweep_pending(RECEIVED + timedelta(days=7))
+        refresh_all(NOW)
+
+        self.assertEqual(swept.discarded, 1)
+        self.assertEqual([forecast for forecast, _ in before], [source_id(1)])
+        self.assertEqual(residuals(OBJECT_ID), before)
+
+
+class RefreshLockTests(TransactionTestCase):
+    """One refresher at a time."""
+
+    def test_refresh_while_another_holds_the_lock_does_nothing(self) -> None:
+        """With the refresh lock held on another connection, a refresh
+        reports skipped and stores nothing."""
+        deployment = make_deployment("1.0.0")
+        make_forecast(
+            1, 11, deployment, 61000.0, [61000.0, 61010.0], [100.0] * 2, [10.0] * 2
+        )
+        observe(1, 61003.0, 110.0)
+        other = connections.create_connection("default")
+        try:
+            with other.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_lock(%s)", [REFRESH_LOCK_KEY])
+
+            result = refresh_all(NOW)
+
+            self.assertTrue(result.skipped)
+            self.assertFalse(ComparisonRow.objects.exists())
+        finally:
+            with other.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_unlock(%s)", [REFRESH_LOCK_KEY])
+            other.close()
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_try_advisory_lock(%s)", [REFRESH_LOCK_KEY])
+            self.assertTrue(cursor.fetchone()[0])
+            cursor.execute("SELECT pg_advisory_unlock(%s)", [REFRESH_LOCK_KEY])
