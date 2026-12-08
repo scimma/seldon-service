@@ -31,8 +31,11 @@ silence check are housekeeping that one process at a time does: each runs in
 a transaction that first tries a Postgres advisory lock, and a process that
 does not get it skips that housekeeping for the cycle. The lock is taken
 per transaction, never held across cycles, so a dropped connection cannot
-silently keep or lose it. Each batch records its instance's last commit for
-its broker (``ConsumerLastCommit``), and the silence check reads each
+silently keep or lose it. The forecast comparison's refresh runs every
+couple of minutes under its own session lock, so one consumer refreshing
+never makes another skip its sweep or silence check, and it stops at a time
+cap so intake waits at most that long. Each batch records its instance's
+last commit for its broker (``ConsumerLastCommit``), and the silence check reads each
 broker's latest commit across every instance, so a process that holds none
 of a broker's partitions records no false gap. A broker no instance has ever
 committed gets the consumer's start as a baseline in that record, so the
@@ -61,6 +64,7 @@ from django.core.management.base import BaseCommand, CommandError, CommandParser
 from django.db import DatabaseError, connection, transaction
 from pydantic import ValidationError
 
+from seldon.comparison.refresh import refresh_comparison
 from seldon.config.brokers import BrokerSettings, load_broker_settings
 from seldon.config.intake import (
     IntakeSettings,
@@ -90,6 +94,11 @@ DEFAULT_MAX_MESSAGES = 100
 
 #: How often pending detections are swept, in minutes.
 DEFAULT_SWEEP_MINUTES = 60.0
+
+#: How often the stored forecast comparison is refreshed, in minutes, and
+#: the most time one refresh spends before leaving the rest for the next.
+DEFAULT_REFRESH_MINUTES = 2.0
+DEFAULT_REFRESH_SECONDS = 10.0
 
 #: First and longest wait after a database error, in seconds.
 BACKOFF_START = 1.0
@@ -222,6 +231,8 @@ class IntakeConsumer:
         poll_timeout: float = DEFAULT_POLL_TIMEOUT,
         max_messages: int = DEFAULT_MAX_MESSAGES,
         sweep_interval: timedelta = timedelta(minutes=DEFAULT_SWEEP_MINUTES),
+        refresh_interval: timedelta = timedelta(minutes=DEFAULT_REFRESH_MINUTES),
+        refresh_time_cap: timedelta = timedelta(seconds=DEFAULT_REFRESH_SECONDS),
         clock: Callable[[], datetime] = utc_now,
         sleep: Callable[[float], None] | None = None,
         before_cycle: Callable[[], None] | None = None,
@@ -243,6 +254,9 @@ class IntakeConsumer:
                 without waiting.
             max_messages: Most alerts taken in one poll.
             sweep_interval: How often to sweep pending detections.
+            refresh_interval: How often to refresh the stored forecast
+                comparison.
+            refresh_time_cap: The most time one comparison refresh spends.
             clock: Returns the current aware UTC time; also the commit time
                 each alert's intake lag is measured to.
             sleep: Waits a number of seconds; by default a wait that
@@ -271,6 +285,8 @@ class IntakeConsumer:
         self._max_messages = max_messages
         self._batch_size = intake.batch_size
         self._sweep_interval = sweep_interval
+        self._refresh_interval = refresh_interval
+        self._refresh_time_cap = refresh_time_cap
         self._clock = clock
         self._stopping = threading.Event()
         self._sleep = sleep or (lambda seconds: self._stopping.wait(seconds))
@@ -278,6 +294,7 @@ class IntakeConsumer:
         self._backoff = BACKOFF_START
         self._unsaved_gaps: list[StreamGapReport] = []
         self._next_sweep: datetime | None = None
+        self._next_refresh: datetime | None = None
         self._baselined = False
         self._before_cycle = before_cycle
         self._finished = finished
@@ -333,8 +350,8 @@ class IntakeConsumer:
         logger.info("Consumer stopped")
 
     def _cycle(self, brokers: list[_Broker]) -> int | None:
-        """Record baselines, sweep if due, store gaps, read each broker once,
-        check silence.
+        """Record baselines, sweep and refresh the comparison if due, store
+        gaps, read each broker once, check silence.
 
         Each broker is polled without waiting, unless alerts it returned
         earlier are still queued (a database error left them unacknowledged):
@@ -350,6 +367,7 @@ class IntakeConsumer:
         if (
             not self._record_baselines(brokers)
             or not self._sweep_if_due()
+            or not self._refresh_if_due()
             or not self._store_gaps()
         ):
             return None
@@ -472,6 +490,35 @@ class IntakeConsumer:
             self._reset_connection()
             return False
         self._next_sweep = now + self._sweep_interval
+        return True
+
+    def _refresh_if_due(self) -> bool:
+        """Refresh the stored forecast comparison at start and every interval.
+
+        The refresh holds its own lock, so another consumer refreshing never
+        delays this one's sweep or silence check; when another holds it the
+        refresh is skipped until the next interval. Each refresh stops taking
+        new objects at its time cap, leaving the rest for the next.
+
+        Returns:
+            ``False`` when a database error stopped the refresh; it is
+            retried on the next cycle.
+        """
+        now = self._clock()
+        if self._next_refresh is not None and now < self._next_refresh:
+            return True
+        try:
+            refresh_comparison(now, self._refresh_time_cap)
+        except DatabaseError as error:
+            if is_concurrency_conflict(error):
+                logger.warning(
+                    "Comparison refresh conflicted with another process; retrying"
+                )
+                return True
+            logger.exception("Database error refreshing the forecast comparison")
+            self._reset_connection()
+            return False
+        self._next_refresh = now + self._refresh_interval
         return True
 
     def _store_gaps(self) -> bool:
@@ -638,6 +685,18 @@ class Command(BaseCommand):
             help="Minutes between sweeps of pending detections.",
         )
         parser.add_argument(
+            "--comparison-refresh-minutes",
+            type=float,
+            default=DEFAULT_REFRESH_MINUTES,
+            help="Minutes between refreshes of the stored forecast comparison.",
+        )
+        parser.add_argument(
+            "--comparison-refresh-seconds",
+            type=float,
+            default=DEFAULT_REFRESH_SECONDS,
+            help="Most seconds one comparison refresh spends.",
+        )
+        parser.add_argument(
             "--timing-seconds",
             type=float,
             default=DEFAULT_TIMING_SECONDS,
@@ -675,6 +734,8 @@ class Command(BaseCommand):
             poll_timeout=options["poll_timeout"],
             max_messages=options["max_messages"],
             sweep_interval=timedelta(minutes=options["sweep_minutes"]),
+            refresh_interval=timedelta(minutes=options["comparison_refresh_minutes"]),
+            refresh_time_cap=timedelta(seconds=options["comparison_refresh_seconds"]),
             timer=timer,
             timing_interval=options["timing_seconds"],
             instance=instance,

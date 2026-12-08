@@ -1186,6 +1186,83 @@ class IntakeConsumerTests(TestCase):
         self.assertFalse(Detection.objects.exists())
 
 
+class ComparisonRefreshScheduleTests(TestCase):
+    """When the consumer refreshes the stored forecast comparison."""
+
+    REFRESH = "seldon.management.commands.consume_alerts.refresh_comparison"
+
+    def run_idle(
+        self, polls: int, step: timedelta, **options: Any
+    ) -> tuple[FakeClock, list[float]]:
+        """Run a consumer whose only broker delivers nothing.
+
+        Args:
+            polls: How many polls to make before stopping.
+            step: How far the clock moves on each poll.
+            **options: Further ``IntakeConsumer`` options.
+
+        Returns:
+            The clock and every wait the consumer made.
+        """
+        clock = FakeClock(datetime(2026, 11, 13, 12, 0, tzinfo=UTC))
+        sleeps: list[float] = []
+        consumer: IntakeConsumer
+
+        def tick() -> None:
+            clock.now += step
+            if adapter.polls >= polls:
+                consumer.stop()
+
+        adapter = FakeAdapter(FakeStream("fink", []), on_exhausted=tick)
+        consumer = IntakeConsumer(
+            [adapter],
+            THRESHOLDS,
+            intake(),
+            poll_timeout=0.0,
+            clock=clock,
+            sleep=sleeps.append,
+            **options,
+        )
+        consumer.run()
+        return clock, sleeps
+
+    def test_refresh_runs_at_start_then_every_interval(self) -> None:
+        """With the clock moving a minute per cycle and a two-minute
+        interval, the comparison is refreshed at the start and then every
+        second cycle, each time with the time cap."""
+        with mock.patch(self.REFRESH) as refresh:
+            self.run_idle(
+                5,
+                timedelta(minutes=1),
+                refresh_interval=timedelta(minutes=2),
+                refresh_time_cap=timedelta(seconds=7),
+            )
+
+        start = datetime(2026, 11, 13, 12, 0, tzinfo=UTC)
+        self.assertEqual(
+            refresh.call_args_list,
+            [
+                mock.call(start + timedelta(minutes=n), timedelta(seconds=7))
+                for n in (0, 2, 4)
+            ],
+        )
+
+    def test_database_error_in_refresh_backs_off_and_intake_resumes(self) -> None:
+        """A database error refreshing the comparison stops the cycle and
+        backs off as any intake database error does; the next cycle refreshes
+        again and the loop goes on polling."""
+        with (
+            mock.patch(
+                self.REFRESH, side_effect=[OperationalError("database is down"), None]
+            ) as refresh,
+            self.assertLogs("seldon.consumer", "ERROR"),
+        ):
+            _, sleeps = self.run_idle(2, timedelta(seconds=1))
+
+        self.assertEqual(refresh.call_count, 2)
+        self.assertEqual(sleeps[0], 1.0)
+
+
 class OnceRefusingConsumer(FakeConsumer):
     """A fake Kafka consumer whose first commit a rebalance refuses."""
 
