@@ -8,6 +8,31 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-08
+
+### Fixed
+
+- The forecast comparison loaded every flux forecast into the web process on
+  each request, which ran the DEV web pod out of memory. It is now served from
+  stored rows that the alert consumer keeps current in the background (every
+  2 minutes, at most 10 s of work per run; `consume_alerts
+  --comparison-refresh-minutes` and `--comparison-refresh-seconds`), so a
+  request reads one page of rows and per-night counts and no forecast
+  payloads. Migration 0011 adds the stored comparison's tables; after a
+  deploy the comparison reads as still being built until the consumer has
+  computed every object (#26, #31).
+
+### Changed
+
+- A measurement is now compared with the most recent forecast before it
+  across all stored forecasts, and its row belongs to the night range that
+  contains that forecast's detection night. A range that ends in the past can
+  therefore change when a newer forecast arrives; ranges ending tonight give
+  the same results as before.
+- `/api/v0/comparison` adds `updated_at` and `building`, and the comparison
+  page shows when the comparison was last updated, or that it is still being
+  built.
+
 ## [0.2.1] - 2026-12-08
 
 ### Fixed
