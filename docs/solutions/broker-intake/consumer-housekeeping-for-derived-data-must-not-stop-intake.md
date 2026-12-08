@@ -16,7 +16,7 @@ tags: [intake, consumer, housekeeping, comparison, refresh, error-handling, back
 
 ## Context
 
-The forecast comparison for issue #26 moved from per-request computation to stored rows that a refresh keeps current. The refresh runs as a step of the alert consumer's loop, next to the pending sweep and the silence check (`IntakeConsumer._refresh_if_due` in `app/seldon/management/commands/consume_alerts.py`, calling `refresh_comparison` in `app/seldon/comparison/refresh.py`). The work is on branch `fix/comparison-stored-rows` and had not been merged when this was written.
+The forecast comparison for issue #26 moved from per-request computation to stored rows that a refresh keeps current. The refresh runs as a step of the alert consumer's loop, next to the pending sweep and the silence check (`IntakeConsumer._refresh_if_due` in `app/seldon/management/commands/consume_alerts.py`, calling `refresh_comparison` in `app/seldon/comparison/refresh.py`). The work landed in scimma/seldon-service#31 and was released in 0.2.2.
 
 The plan told the implementer to copy `_sweep_if_due`'s scheduling and error handling. That handler returns `False` on any database error that is not a concurrency conflict, and `IntakeConsumer._cycle` treats a `False` from any of its leading steps as a failed cycle: it returns before polling a single broker, and `run` backs off from 1 s up to 60 s and tries the whole cycle again. For the sweep that is right, because the sweep writes the same intake tables the cycle is about to write, so its database error is intake's database error.
 
