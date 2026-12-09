@@ -132,7 +132,7 @@ class PageTests(TestCase):
         """No page loads a script, image, stylesheet or font from another
         host: everything a browser fetches comes from the service. Links to
         other sites, such as the footer's, are allowed."""
-        paths = [path for path, _, _ in PAGES] + ["/", "/objects/999"]
+        paths = [path for path, _, _ in PAGES] + ["/", "/team", "/objects/999"]
         for path in paths:
             with self.subTest(path=path):
                 html = self.client.get(path).content.decode()

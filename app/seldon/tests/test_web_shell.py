@@ -7,9 +7,11 @@ collected. These need the compose ``db`` service; run them with
 ``run/seldonctl slim_dev test``.
 """
 
+import json
 import os
 import shutil
 import tempfile
+from pathlib import Path
 from unittest import mock
 
 from django.contrib.staticfiles.storage import staticfiles_storage
@@ -298,3 +300,59 @@ class HomePageTests(TestCase):
         """Home is built from settings and its template alone."""
         with self.assertNumQueries(0):
             self.client.get("/")
+
+
+#: A roster with two affiliations, one member without a portrait.
+FIXTURE_ROSTER = Path(__file__).resolve().parent / "fixtures" / "team.json"
+
+
+class TeamPageTests(TestCase):
+    """The Team page, read from the roster file."""
+
+    def test_roster_by_affiliation_in_file_order(self) -> None:
+        """Affiliations appear in the roster's order; a member with a
+        portrait shows it, one without gets a placeholder."""
+        with mock.patch("seldon.web.views.TEAM_ROSTER", FIXTURE_ROSTER):
+            response = self.client.get("/team")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self.assertIn('href="/team" aria-current="page"', html)
+        self.assertLess(
+            html.index("Northwestern University"),
+            html.index("University of Illinois Urbana-Champaign"),
+        )
+        self.assertIn(
+            f'src="{staticfiles_storage.url("web/team/test-portrait.png")}"', html
+        )
+        self.assertIn('alt="Portrait of Test Person One"', html)
+        self.assertIn("Runs the service.", html)
+        self.assertEqual(html.count('class="member-photo placeholder"'), 2)
+
+    def test_empty_roster_says_it_is_being_prepared(self) -> None:
+        """With no one listed yet, the page says so and keeps its header and
+        footer."""
+        response = self.client.get("/team")
+
+        self.assertContains(response, "The team list is being prepared.")
+        self.assertContains(response, 'href="/team" aria-current="page"')
+        self.assertContains(response, "<footer")
+
+    def test_team_reads_no_database(self) -> None:
+        """The Team page is built from the roster file alone."""
+        with mock.patch("seldon.web.views.TEAM_ROSTER", FIXTURE_ROSTER):
+            with self.assertNumQueries(0):
+                self.client.get("/team")
+
+    def test_every_portrait_in_the_roster_exists(self) -> None:
+        """Each portrait the shipped roster and the test roster name is a
+        file under the team's static directory, so no page asks the static
+        storage for a file it never collected."""
+        portraits = Path(__file__).resolve().parent.parent / "web/static/web/team"
+        roster = Path(__file__).resolve().parent.parent / "web/team.json"
+        for path in (roster, FIXTURE_ROSTER):
+            for affiliation in json.loads(path.read_text())["affiliations"]:
+                for member in affiliation["members"]:
+                    if member.get("portrait"):
+                        with self.subTest(path=path.name, member=member["name"]):
+                            self.assertTrue((portraits / member["portrait"]).is_file())

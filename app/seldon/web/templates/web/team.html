@@ -1,0 +1,27 @@
+{% extends "web/base.html" %}
+{% load static %}
+{% block title %}Team{% endblock %}
+{% block content %}
+    <h1>SELDON team</h1>
+    <p class="subtle">The model and this service are a collaborative effort across several institutions. The team is grouped here by affiliation.</p>
+    {% for affiliation in affiliations %}
+    <section class="affiliation" aria-labelledby="affiliation-{{ forloop.counter }}">
+      <h2 id="affiliation-{{ forloop.counter }}">{{ affiliation.name }}</h2>
+      <div class="members">
+        {% for member in affiliation.members %}
+        <article class="member">
+          {% if member.portrait %}
+          <img class="member-photo" src="{% static 'web/team/'|add:member.portrait %}" alt="Portrait of {{ member.name }}" loading="lazy">
+          {% else %}
+          <div class="member-photo placeholder" aria-hidden="true"></div>
+          {% endif %}
+          <h3>{{ member.name }}</h3>
+          <p>{{ member.bio|linebreaksbr }}</p>
+        </article>
+        {% endfor %}
+      </div>
+    </section>
+    {% empty %}
+    <p class="message">The team list is being prepared.</p>
+    {% endfor %}
+{% endblock %}

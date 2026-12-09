@@ -6,7 +6,9 @@ the read API and draws what it returns. The server reads the database only
 to answer an object page for an object never received with a 404.
 """
 
+import json
 import logging
+from pathlib import Path
 
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
@@ -15,6 +17,11 @@ from seldon.api.views import DECIMAL, MAX_IDENTIFIER
 from seldon.read.objects import search_objects
 
 logger = logging.getLogger("seldon.web")
+
+#: The Team page's roster: affiliations in display order, each with its
+#: members' names, short bios and optional portrait files under
+#: ``static/web/team/``.
+TEAM_ROSTER = Path(__file__).resolve().parent / "team.json"
 
 
 def home(request: HttpRequest) -> HttpResponse:
@@ -104,6 +111,24 @@ def nights(request: HttpRequest) -> HttpResponse:
         The page.
     """
     return render(request, "web/nights.html", {"active": "nights", "night": ""})
+
+
+def team(request: HttpRequest) -> HttpResponse:
+    """Render the Team page from the roster file.
+
+    The roster is read on each request, so editing the file needs no code
+    change; a new portrait file needs a rebuilt image, like any static file.
+
+    Args:
+        request: The request.
+
+    Returns:
+        The page, grouping people by affiliation in the roster's order.
+    """
+    affiliations = json.loads(TEAM_ROSTER.read_text())["affiliations"]
+    return render(
+        request, "web/team.html", {"active": "team", "affiliations": affiliations}
+    )
 
 
 def night(request: HttpRequest, night: str) -> HttpResponse:

@@ -12,6 +12,7 @@ urlpatterns = [
     path("objects/<str:dia_object_id>", views.object_page, name="object"),
     path("comparison", views.comparison, name="comparison"),
     path("nights", views.nights, name="nights"),
+    path("team", views.team, name="team"),
     re_path(
         r"^nights/(?P<night>[0-9]{4}-[0-9]{2}-[0-9]{2})$", views.night, name="night"
     ),
