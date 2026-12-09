@@ -8,6 +8,8 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-09
+
 ### Added
 
 - A site header and footer on every page, in the style of Astrodash: the
@@ -20,12 +22,12 @@ and publishes the images (see `docs/guides/releasing.md`).
   the list is being prepared.
 - `SELDON_SITE_PREVIEW`: set to `true`, the header shows a "Preview" marker
   and Home says the data and the API may still change. Optional, off unless
-  set. See `docs/guides/editing-the-site.md`.
+  set. See `docs/guides/editing-the-site.md` (#38).
 
 ### Changed
 
 - The object list moved from `/` to `/objects`. Links to `/` now open the
-  Home page; object, comparison and Nights addresses are unchanged.
+  Home page; object, comparison and Nights addresses are unchanged (#38).
 
 ## [0.2.3] - 2026-12-08
 
