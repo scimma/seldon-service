@@ -305,6 +305,9 @@ class HomePageTests(TestCase):
 #: A roster with two affiliations, one member without a portrait.
 FIXTURE_ROSTER = Path(__file__).resolve().parent / "fixtures" / "team.json"
 
+#: A roster with no one listed yet.
+EMPTY_ROSTER = Path(__file__).resolve().parent / "fixtures" / "team_empty.json"
+
 
 class TeamPageTests(TestCase):
     """The Team page, read from the roster file."""
@@ -332,7 +335,8 @@ class TeamPageTests(TestCase):
     def test_empty_roster_says_it_is_being_prepared(self) -> None:
         """With no one listed yet, the page says so and keeps its header and
         footer."""
-        response = self.client.get("/team")
+        with mock.patch("seldon.web.views.TEAM_ROSTER", EMPTY_ROSTER):
+            response = self.client.get("/team")
 
         self.assertContains(response, "The team list is being prepared.")
         self.assertContains(response, 'href="/team" aria-current="page"')
