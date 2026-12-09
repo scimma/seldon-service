@@ -1,9 +1,9 @@
-"""Views of the team pages.
+"""Views of the site's pages.
 
-Each view renders a page frame: the shared navigation, a plain loading
-message, and the page's script, which fetches the read API and draws what
-it returns. The server reads the database only to answer an object page
-for an object never received with a 404.
+Home is a page of text. Each data page renders a frame: the shared header
+and footer, a plain loading message, and the page's script, which fetches
+the read API and draws what it returns. The server reads the database only
+to answer an object page for an object never received with a 404.
 """
 
 import logging
@@ -17,8 +17,21 @@ from seldon.read.objects import search_objects
 logger = logging.getLogger("seldon.web")
 
 
+def home(request: HttpRequest) -> HttpResponse:
+    """Render the Home page, the landing page: what SELDON is and what each
+    page shows.
+
+    Args:
+        request: The request.
+
+    Returns:
+        The page.
+    """
+    return render(request, "web/home.html", {"active": "home"})
+
+
 def objects(request: HttpRequest) -> HttpResponse:
-    """Render the object list, the landing page.
+    """Render the object list.
 
     Args:
         request: The request.

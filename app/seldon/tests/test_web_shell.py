@@ -241,3 +241,60 @@ class HeaderFooterTests(TestCase):
             footer,
         )
         self.assertLess(footer.index(NSF_DISCLAIMER), footer.index("Supported by NSF"))
+
+
+class HomePageTests(TestCase):
+    """The Home page at the site root, and the object list's new address."""
+
+    def test_home_is_the_site_root(self) -> None:
+        """The root shows Home, marked current, with the paper to cite and
+        the API link with its warning."""
+        response = self.client.get("/")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self.assertIn('href="/" aria-current="page"', html)
+        self.assertIn("SELDON: Supernova Explosions Learned by Deep ODE Networks", html)
+        self.assertIn('href="https://github.com/skai-institute/seldon"', html)
+        main = html.split("<main>", 1)[1].split("</main>", 1)[0]
+        self.assertIn('href="/api/v0/objects"', main)
+        self.assertIn("may still change", main)
+
+    def test_home_describes_each_page(self) -> None:
+        """Home links each page it describes."""
+        main = self.client.get("/").content.decode().split("<main>", 1)[1]
+
+        for link in ("/objects", "/comparison", "/nights", "/team"):
+            with self.subTest(link=link):
+                self.assertIn(f'href="{link}"', main)
+
+    def test_preview_sentence_follows_the_setting(self) -> None:
+        """Home says the site is a preview only when the deployment is one."""
+        with override_settings(SITE_PREVIEW=True):
+            self.assertContains(self.client.get("/"), 'class="note preview"')
+        with override_settings(SITE_PREVIEW=False):
+            self.assertNotContains(self.client.get("/"), 'class="note preview"')
+
+    def test_object_list_moved_to_objects(self) -> None:
+        """The object list is at ``/objects``, marked current, with its
+        script; the root no longer loads it."""
+        response = self.client.get("/objects")
+
+        self.assertContains(response, 'href="/objects" aria-current="page"')
+        self.assertContains(response, staticfiles_storage.url("web/objects.js"))
+        self.assertNotContains(
+            self.client.get("/"), staticfiles_storage.url("web/objects.js")
+        )
+
+    def test_unknown_object_links_back_to_the_list(self) -> None:
+        """The no-such-object page links back to ``/objects``."""
+        response = self.client.get("/objects/999")
+
+        self.assertContains(
+            response, '<a href="/objects">Back to the object list</a>', status_code=404
+        )
+
+    def test_home_reads_no_database(self) -> None:
+        """Home is built from settings and its template alone."""
+        with self.assertNumQueries(0):
+            self.client.get("/")

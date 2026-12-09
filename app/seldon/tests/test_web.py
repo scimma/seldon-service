@@ -24,7 +24,7 @@ BIG_ID = 170019696011640884
 
 #: Each page, the script it loads, and whether it draws plots.
 PAGES = (
-    ("/", "web/objects.js", False),
+    ("/objects", "web/objects.js", False),
     (f"/objects/{BIG_ID}", "web/object.js", True),
     ("/comparison", "web/comparison.js", True),
     ("/nights", "web/nights.js", False),
@@ -132,7 +132,8 @@ class PageTests(TestCase):
         """No page loads a script, image, stylesheet or font from another
         host: everything a browser fetches comes from the service. Links to
         other sites, such as the footer's, are allowed."""
-        for path, _, _ in (*PAGES, ("/objects/999", None, None)):
+        paths = [path for path, _, _ in PAGES] + ["/", "/objects/999"]
+        for path in paths:
             with self.subTest(path=path):
                 html = self.client.get(path).content.decode()
 
