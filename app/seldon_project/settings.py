@@ -26,6 +26,34 @@ def resolve_app_version() -> str:
 
 APP_VERSION = resolve_app_version()
 
+
+def resolve_site_preview() -> bool:
+    """Resolve ``SELDON_SITE_PREVIEW``, which marks the site as a preview.
+
+    A deployment that shows the pages before they are ready for wide use
+    sets it to ``true``; the header and the Home page then say so. Unset or
+    empty is off, so a deployment that does not set it shows no marker.
+
+    Returns:
+        Whether the site is marked as a preview.
+
+    Raises:
+        ImproperlyConfigured: The value is neither ``true`` nor ``false``.
+    """
+    value = (os.environ.get("SELDON_SITE_PREVIEW") or "false").lower()
+    if value not in ("true", "false"):
+        raise ImproperlyConfigured(
+            f"SELDON_SITE_PREVIEW must be true or false, not {value!r}"
+        )
+    return value == "true"
+
+
+SITE_PREVIEW = resolve_site_preview()
+
+# The address the pages' "Contact support" link writes to, shared with
+# SCiMMA's other services.
+SUPPORT_EMAIL = os.environ.get("SELDON_SUPPORT_EMAIL") or "support@scimma.org"
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 SECRET_KEY = os.environ.get(
@@ -56,7 +84,7 @@ TEMPLATES = [
     {
         "BACKEND": "django.template.backends.django.DjangoTemplates",
         "APP_DIRS": True,
-        "OPTIONS": {"context_processors": []},
+        "OPTIONS": {"context_processors": ["seldon.web.context_processors.site"]},
     }
 ]
 

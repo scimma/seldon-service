@@ -1,11 +1,11 @@
 """Tests for the team pages served at the site root.
 
 The pages are server-rendered shells whose scripts fetch the read API, so
-these tests check what the server gives: each page, its navigation and
+these tests check what the server gives: each page, its header and
 script, the unknown-object page, the static files WhiteNoise serves, and
-that no page names another host. Static files are collected once for the
-module into a temporary directory, as the service image does at build
-time. These need the compose ``db`` service; run them with
+that no page loads anything from another host. Static files are collected
+once for the module into a temporary directory, as the service image does
+at build time. These need the compose ``db`` service; run them with
 ``run/seldonctl slim_dev test``.
 """
 
@@ -24,15 +24,31 @@ BIG_ID = 170019696011640884
 
 #: Each page, the script it loads, and whether it draws plots.
 PAGES = (
-    ("/", "web/objects.js", False),
+    ("/objects", "web/objects.js", False),
     (f"/objects/{BIG_ID}", "web/object.js", True),
     ("/comparison", "web/comparison.js", True),
     ("/nights", "web/nights.js", False),
     ("/nights/2026-11-13", "web/nights.js", False),
 )
 
-#: Any absolute or protocol-relative URL in a page.
-ABSOLUTE_URL = re.compile(r"""(?:https?:)?//[A-Za-z0-9.-]+""")
+#: The links every page's header carries: Home, Objects, Forecast vs later
+#: data, Nights and Team.
+NAV_LINKS = (
+    'href="/"',
+    'href="/objects"',
+    'href="/comparison"',
+    'href="/nights"',
+    'href="/team"',
+)
+
+#: An absolute or protocol-relative URL a browser would load: a ``src`` or
+#: ``srcset``, a stylesheet ``<link href>``, or a CSS ``url(...)``. Plain
+#: ``<a href>`` links to other sites are allowed.
+LOADED_FROM_ANOTHER_HOST = re.compile(
+    r"""(?:\bsrc(?:set)?\s*=\s*["']?|<link\b[^>]*\bhref\s*=\s*["']?|url\(\s*["']?)"""
+    r"""(?:https?:)?//[A-Za-z0-9.-]+""",
+    re.IGNORECASE,
+)
 
 _static_root: str | None = None
 _settings: override_settings | None = None
@@ -64,16 +80,16 @@ class PageTests(TestCase):
         RubinObject.objects.create(dia_object_id=BIG_ID)
 
     def test_each_page_has_the_navigation_and_its_script(self) -> None:
-        """Every page answers 200 with the shared navigation bar, the shared
-        script and its own, at their collected (hashed) names."""
+        """Every page answers 200 with the shared header and its links, the
+        shared script and its own, at their collected (hashed) names."""
         for path, script, plots in PAGES:
             with self.subTest(path=path):
                 response = self.client.get(path)
 
                 self.assertEqual(response.status_code, 200)
                 html = response.content.decode()
-                self.assertIn('<nav class="site-nav"', html)
-                for link in ('href="/"', 'href="/comparison"', 'href="/nights"'):
+                self.assertIn('<header class="site-header"', html)
+                for link in NAV_LINKS:
                     self.assertIn(link, html)
                 self.assertIn(f'src="{staticfiles_storage.url(script)}"', html)
                 self.assertIn(f'src="{staticfiles_storage.url("web/common.js")}"', html)
@@ -90,11 +106,11 @@ class PageTests(TestCase):
 
     def test_unknown_object_is_not_found(self) -> None:
         """An object never received gives 404 with a plain message and the
-        navigation, and loads no page script."""
+        header, and loads no page script."""
         response = self.client.get("/objects/999")
 
         self.assertContains(response, "No such object", status_code=404)
-        self.assertContains(response, '<nav class="site-nav"', status_code=404)
+        self.assertContains(response, '<header class="site-header"', status_code=404)
         self.assertNotContains(
             response, staticfiles_storage.url("web/object.js"), status_code=404
         )
@@ -112,14 +128,33 @@ class PageTests(TestCase):
         """A night path that is not ``YYYY-MM-DD`` is not a page."""
         self.assertEqual(self.client.get("/nights/yesterday").status_code, 404)
 
-    def test_pages_name_no_other_host(self) -> None:
-        """No page links to, or loads anything from, an absolute URL: every
-        script, stylesheet and link is relative to the service."""
-        for path, _, _ in (*PAGES, ("/objects/999", None, None)):
+    def test_pages_load_nothing_from_another_host(self) -> None:
+        """No page loads a script, image, stylesheet or font from another
+        host: everything a browser fetches comes from the service. Links to
+        other sites, such as the footer's, are allowed."""
+        paths = [path for path, _, _ in PAGES] + ["/", "/team", "/objects/999"]
+        for path in paths:
             with self.subTest(path=path):
                 html = self.client.get(path).content.decode()
 
-                self.assertEqual(ABSOLUTE_URL.findall(html), [])
+                self.assertEqual(LOADED_FROM_ANOTHER_HOST.findall(html), [])
+
+    def test_loaded_resource_check_tells_links_from_loads(self) -> None:
+        """The check passes an outbound link and catches each way a page
+        could load from another host."""
+        self.assertEqual(
+            LOADED_FROM_ANOTHER_HOST.findall('<a href="https://www.nsf.gov/">NSF</a>'),
+            [],
+        )
+        for html in (
+            '<script src="https://cdn.example.org/x.js"></script>',
+            '<img src="//cdn.example.org/x.png">',
+            '<img srcset="https://cdn.example.org/x.png 2x">',
+            '<link rel="stylesheet" href="https://cdn.example.org/x.css">',
+            '<style>body { background: url("https://cdn.example.org/x.png") }</style>',
+        ):
+            with self.subTest(html=html):
+                self.assertNotEqual(LOADED_FROM_ANOTHER_HOST.findall(html), [])
 
     def test_health_and_api_routes_still_answer(self) -> None:
         """Mounting the pages at the root leaves ``/healthz`` and the API in
@@ -137,7 +172,13 @@ class StaticFileTests(TestCase):
         """Plotly, a page script and the stylesheet are served at their
         hashed names with a long-lived cache header, and Plotly keeps its
         license header."""
-        for name in ("vendor/plotly.min.js", "web/object.js", "web/site.css"):
+        for name in (
+            "vendor/plotly.min.js",
+            "web/object.js",
+            "web/site.css",
+            "web/img/logo-scimma-lockup-dark.svg",
+            "web/img/scimma-logo.svg",
+        ):
             with self.subTest(name=name):
                 response = self.client.get(staticfiles_storage.url(name))
 

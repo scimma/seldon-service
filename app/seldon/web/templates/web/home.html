@@ -1,0 +1,24 @@
+{% extends "web/base.html" %}
+{% block title %}Home{% endblock %}
+{% block content %}
+    <h1>SELDON forecasts on Rubin alerts</h1>
+    {% if site_preview %}<p class="note preview">This site is a preview. Its data and its API may still change, and pages may move.</p>{% endif %}
+    <p>SELDON is a deep-learning model that forecasts how a supernova's light curve will continue from its first few observations. This service runs SELDON on live alerts from the Vera C. Rubin Observatory, received through community brokers, and keeps every forecast with the model release that produced it, so forecasts can be checked against the data that arrives later.</p>
+    <p>For each object it forecasts, the service stores the predicted light curve with its uncertainties in the six LSST bands, class probabilities, and the model's basis parameters, together with any caveat the model attaches when an object lies outside what it was trained on.</p>
+
+    <h2>What each page shows</h2>
+    <ul>
+      <li><a href="/objects">Objects</a>: recently forecast objects, and a search by diaObjectId. Each object's page shows its light curve with every forecast overlaid.</li>
+      <li><a href="/comparison">Forecast vs later data</a>: how forecasts compared with the measurements that arrived after them.</li>
+      <li><a href="/nights">Nights</a>: per Rubin night, the alerts received, the detections forecast, and how long forecasts took.</li>
+      <li><a href="/team">Team</a>: the people behind the model and the service.</li>
+    </ul>
+
+    <h2>Citing SELDON</h2>
+    <p>If you use these forecasts, please cite the paper that describes the model:</p>
+    <p class="citation">Wu, Jiezhong, Jack O'Brien, Jennifer Li, M. S. Krafczyk, Ved G. Shah, Amanda R. Wasserman, Daniel W. Apley, Gautham Narayan, and Noelle I. Samia. "SELDON: Supernova Explosions Learned by Deep ODE Networks." In <em>Proceedings of the AAAI Conference on Artificial Intelligence</em>, vol. 40, no. 32, pp. 26922-26930. 2026.</p>
+    <p>The model's code is at <a href="https://github.com/skai-institute/seldon">github.com/skai-institute/seldon</a>.</p>
+
+    <h2>Data and API</h2>
+    <p>Every number and plot on these pages comes from a read-only JSON API, starting at <a href="/api/v0/objects">/api/v0/objects</a>. The API is unstable: its responses and the data behind them may still change.</p>
+{% endblock %}

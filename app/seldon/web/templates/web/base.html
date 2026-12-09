@@ -7,16 +7,36 @@
   <link rel="stylesheet" href="{% static 'web/site.css' %}">
 </head>
 <body>
-  <nav class="site-nav" aria-label="Pages">
-    <span class="site-name">SELDON forecasts</span>
-    <a href="/"{% if active == "objects" %} aria-current="page"{% endif %}>Objects</a>
-    <a href="/comparison"{% if active == "comparison" %} aria-current="page"{% endif %}>Forecast vs later data</a>
-    <a href="/nights"{% if active == "nights" %} aria-current="page"{% endif %}>Nights</a>
-    <span class="api-note">Data from the unstable API at <a href="/api/v0/objects">/api/v0/</a></span>
-  </nav>
+  <header class="site-header">
+    <a class="brand" href="/"><img src="{% static 'web/img/logo-scimma-lockup-dark.svg' %}" alt="SCiMMA" height="28"></a>
+    <span class="site-name">SELDON</span>
+    {% if site_preview %}<span class="preview-marker" title="A preview: the data and the API may still change">Preview</span>{% endif %}
+    <nav class="site-nav" aria-label="Pages">
+      <a href="/"{% if active == "home" %} aria-current="page"{% endif %}>Home</a>
+      <a href="/objects"{% if active == "objects" %} aria-current="page"{% endif %}>Objects</a>
+      <a href="/comparison"{% if active == "comparison" %} aria-current="page"{% endif %}>Forecast vs later data</a>
+      <a href="/nights"{% if active == "nights" %} aria-current="page"{% endif %}>Nights</a>
+      <a href="/team"{% if active == "team" %} aria-current="page"{% endif %}>Team</a>
+    </nav>
+  </header>
   <main>
 {% block content %}{% endblock %}
   </main>
+  <footer class="site-footer">
+    <p class="footer-links">
+      <a href="mailto:{{ support_email }}?subject=SELDON%20support%20request&amp;body=Please%20describe%20your%20problem%20or%20question.%0A%0AEmail:%20%0AName:%20%0AAffiliation:%20%0A%0AMessage:%20%0A">Contact support</a>
+      <span class="sep">//</span> <a href="https://github.com/scimma/seldon-service/issues">Report bugs/issues</a>
+      <span class="sep">//</span> <a href="/api/v0/objects">API</a> (unstable)
+      <span class="sep">//</span>
+      <a href="https://skai-institute.org/">SkAI</a> /
+      <a href="https://www.northwestern.edu/">Northwestern</a> /
+      <a href="https://ncsa.illinois.edu/">UIUC:NCSA</a>:<a href="https://caps.ncsa.illinois.edu/">CAPS</a> /
+      <a href="https://www.scimma.org/"><img src="{% static 'web/img/scimma-logo.svg' %}" alt="" class="scimma-mark">SCiMMA</a>
+      <span class="sep">//</span> {% if app_version_url %}<a href="{{ app_version_url }}">{{ app_version }}</a>{% else %}<span class="version">{{ app_version }}</span>{% endif %}
+    </p>
+    <p class="funding">This project is supported by National Science Foundation grants <a href="https://www.nsf.gov/awardsearch/showAward?AWD_ID=1841625">OAC-1841625</a>, <a href="https://www.nsf.gov/awardsearch/showAward?AWD_ID=1934752">OAC-1934752</a>, <a href="https://www.nsf.gov/awardsearch/showAward?AWD_ID=2311355&amp;HistoricalAwards=false">OAC-2311355</a>, <a href="https://www.nsf.gov/awardsearch/showAward?AWD_ID=2432428">AST-2432428</a>. Any opinions, findings and conclusions or recommendations expressed in this material are those of the author(s) and do not necessarily reflect the views of the National Science Foundation.</p>
+    <p class="funding">Supported by NSF award <a href="https://www.nsf.gov/awardsearch/showAward?AWD_ID=2421845&amp;HistoricalAwards=false">2421845</a> and Simons Foundation award MPS-AI-00010513.</p>
+  </footer>
   <script src="{% static 'web/common.js' %}"></script>
 {% block scripts %}{% endblock %}
 </body>

@@ -1,0 +1,17 @@
+{
+  "affiliations": [
+    {
+      "name": "Northwestern University",
+      "members": [
+        {"name": "Test Person One", "bio": "Builds the model.", "portrait": "test-portrait.png"},
+        {"name": "Test Person Two", "bio": "Tests the model."}
+      ]
+    },
+    {
+      "name": "University of Illinois Urbana-Champaign",
+      "members": [
+        {"name": "Test Person Three", "bio": "Runs the service."}
+      ]
+    }
+  ]
+}
