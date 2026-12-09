@@ -12,9 +12,10 @@ import shutil
 import tempfile
 from unittest import mock
 
+from django.contrib.staticfiles.storage import staticfiles_storage
 from django.core.exceptions import ImproperlyConfigured
 from django.core.management import call_command
-from django.test import RequestFactory, SimpleTestCase, override_settings
+from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 
 from seldon.web.context_processors import site
 from seldon_project.settings import resolve_site_preview
@@ -111,3 +112,132 @@ class PreviewSettingTests(SimpleTestCase):
         starting rather than guessing."""
         with self.assertRaises(ImproperlyConfigured):
             self.resolve("yes")
+
+
+#: The NSF awards the footer acknowledges, each linked to its award page.
+NSF_AWARDS = (
+    ("OAC-1841625", "https://www.nsf.gov/awardsearch/showAward?AWD_ID=1841625"),
+    ("OAC-1934752", "https://www.nsf.gov/awardsearch/showAward?AWD_ID=1934752"),
+    (
+        "OAC-2311355",
+        "https://www.nsf.gov/awardsearch/showAward?AWD_ID=2311355&amp;HistoricalAwards=false",
+    ),
+    ("AST-2432428", "https://www.nsf.gov/awardsearch/showAward?AWD_ID=2432428"),
+)
+
+NSF_DISCLAIMER = (
+    "Any opinions, findings and conclusions or recommendations expressed in this"
+    " material are those of the author(s) and do not necessarily reflect the views"
+    " of the National Science Foundation."
+)
+
+
+class HeaderFooterTests(TestCase):
+    """The header and footer every page shares, seen on the comparison page,
+    which needs no data."""
+
+    def page(self) -> str:
+        """Fetch a page and return its HTML.
+
+        Returns:
+            The comparison page's HTML.
+        """
+        response = self.client.get("/comparison")
+        self.assertEqual(response.status_code, 200)
+        return response.content.decode()
+
+    def test_header_marks_the_current_page(self) -> None:
+        """The header carries the SCiMMA lockup linking Home, the name, and
+        marks the page being shown."""
+        html = self.page()
+
+        self.assertIn(
+            staticfiles_storage.url("web/img/logo-scimma-lockup-dark.svg"), html
+        )
+        self.assertIn('alt="SCiMMA"', html)
+        self.assertIn(">SELDON<", html)
+        self.assertIn('href="/comparison" aria-current="page"', html)
+        self.assertNotIn('href="/nights" aria-current="page"', html)
+
+    def test_preview_marker_follows_the_setting(self) -> None:
+        """Covers the preview marker: shown when the deployment is a preview,
+        absent otherwise."""
+        with override_settings(SITE_PREVIEW=True):
+            self.assertIn('class="preview-marker"', self.page())
+        with override_settings(SITE_PREVIEW=False):
+            self.assertNotIn('class="preview-marker"', self.page())
+
+    def test_header_has_no_api_note_and_footer_links_the_api(self) -> None:
+        """The old header note about the unstable API is gone; the footer
+        links the API's object list and says the API is unstable."""
+        html = self.page()
+
+        self.assertNotIn("Data from the unstable API", html)
+        footer = html[html.index("<footer") :]
+        self.assertIn('href="/api/v0/objects"', footer)
+        self.assertIn("unstable", footer)
+
+    def test_footer_support_issues_and_version(self) -> None:
+        """The footer offers a support email with a body asking who is
+        writing, the issue tracker, and the version linked to its changelog."""
+        with override_settings(APP_VERSION="0.2.3"):
+            html = self.page()
+
+        self.assertIn(
+            'href="mailto:support@scimma.org?subject=SELDON%20support%20request', html
+        )
+        for asked in ("Email:", "Name:", "Affiliation:"):
+            self.assertIn(asked, html)
+        self.assertIn('href="https://github.com/scimma/seldon-service/issues"', html)
+        self.assertIn(
+            'href="https://github.com/scimma/seldon-service/blob/v0.2.3/CHANGELOG.md">0.2.3</a>',
+            html,
+        )
+
+    def test_local_version_shows_without_a_link(self) -> None:
+        """A build that is not a release shows its version as plain text."""
+        with override_settings(APP_VERSION="local"):
+            html = self.page()
+
+        self.assertIn('<span class="version">local</span>', html)
+
+    def test_footer_has_no_privacy_link(self) -> None:
+        """No usage is recorded, so the footer links no privacy notice."""
+        footer = self.page().split("<footer", 1)[1]
+
+        self.assertNotIn("rivacy", footer)
+
+    def test_institutions_in_order(self) -> None:
+        """SkAI, Northwestern, UIUC NCSA and CAPS, then SCiMMA with its mark."""
+        footer = self.page().split("<footer", 1)[1]
+        hrefs = (
+            "https://skai-institute.org/",
+            "https://www.northwestern.edu/",
+            "https://ncsa.illinois.edu/",
+            "https://caps.ncsa.illinois.edu/",
+            "https://www.scimma.org/",
+        )
+
+        positions = [footer.index(f'href="{href}"') for href in hrefs]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn(staticfiles_storage.url("web/img/scimma-logo.svg"), footer)
+
+    def test_funding_acknowledgements(self) -> None:
+        """The NSF sentence names its four awards, each linked, and its
+        disclaimer; SkAI's line follows with its NSF award linked."""
+        footer = self.page().split("<footer", 1)[1]
+
+        self.assertIn(
+            "This project is supported by National Science Foundation grants", footer
+        )
+        for award, url in NSF_AWARDS:
+            with self.subTest(award=award):
+                self.assertIn(f'<a href="{url}">{award}</a>', footer)
+        self.assertIn(NSF_DISCLAIMER, footer)
+        self.assertIn(
+            'Supported by NSF award <a href="https://www.nsf.gov/awardsearch/'
+            'showAward?AWD_ID=2421845&amp;HistoricalAwards=false">2421845</a>'
+            " and Simons Foundation award MPS-AI-00010513",
+            footer,
+        )
+        self.assertLess(footer.index(NSF_DISCLAIMER), footer.index("Supported by NSF"))

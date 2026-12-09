@@ -1,4 +1,5 @@
-/* Team pages: one plain stylesheet, no external fonts or images. */
+/* Site pages: one plain stylesheet, no external fonts; the only images are
+   the SCiMMA logos and the Team page's portraits, all served by the site. */
 :root {
   --fg: #1d1d1f;
   --muted: #5a5a60;
@@ -7,6 +8,10 @@
   --panel: #f5f5f7;
   --accent: #1f5fa8;
   --error: #a4161a;
+  --header-bg: #212529;
+  --header-fg: #f8f9fa;
+  --header-muted: #adb5bd;
+  --footer-bg: #e3e6e8;
 }
 
 * { box-sizing: border-box; }
@@ -21,19 +26,30 @@ body {
 
 a { color: var(--accent); }
 
-.site-nav {
+.site-header {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem 1.25rem;
-  align-items: baseline;
-  padding: 0.75rem 1rem;
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
+  align-items: center;
+  padding: 0.6rem 1rem;
+  background: var(--header-bg);
+  color: var(--header-fg);
 }
-.site-nav .site-name { font-weight: 600; }
-.site-nav a { text-decoration: none; }
-.site-nav a[aria-current="page"] { font-weight: 600; text-decoration: underline; }
-.site-nav .api-note { margin-left: auto; color: var(--muted); font-size: 0.85rem; }
+.site-header .brand { display: inline-flex; }
+.site-header .brand img { display: block; height: 28px; width: auto; }
+.site-header .site-name { font-weight: 600; font-size: 1.1rem; }
+.preview-marker { padding: 0.1rem 0.5rem; border-radius: 3px; background: #d9a400; color: #1d1d1f; font-size: 0.8rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; }
+.site-nav { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; }
+.site-header a { color: var(--header-muted); text-decoration: none; }
+.site-header a:hover { color: var(--header-fg); }
+.site-header a[aria-current="page"] { color: var(--header-fg); font-weight: 600; text-decoration: underline; text-underline-offset: 0.3em; }
+.site-header a:focus-visible, .site-footer a:focus-visible { outline: 2px solid #4dabf7; outline-offset: 2px; }
+
+.site-footer { margin-top: 2rem; padding: 1rem; background: var(--footer-bg); color: var(--muted); font-size: 0.9rem; text-align: center; }
+.site-footer p { margin: 0.25rem auto; max-width: 1200px; }
+.site-footer .sep { color: #a0a4a8; padding: 0 0.15rem; }
+.site-footer .scimma-mark { height: 16px; vertical-align: text-bottom; margin-right: 3px; }
+.site-footer .funding { font-size: 0.75rem; }
 
 main { padding: 1rem; max-width: 1200px; margin: 0 auto; }
 h1 { font-size: 1.5rem; margin: 0.5rem 0 1rem; overflow-wrap: anywhere; }
