@@ -8,6 +8,25 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+### Added
+
+- A site header and footer on every page, in the style of Astrodash: the
+  SCiMMA logo, the page links, support and bug-report links, the running
+  version linked to its changelog, the institutions, and the NSF and Simons
+  Foundation acknowledgements.
+- A Home page at the site root: what SELDON is, what each page shows, the
+  paper to cite, and the API link.
+- A Team page, read from `app/seldon/web/team.json`; it ships empty and says
+  the list is being prepared.
+- `SELDON_SITE_PREVIEW`: set to `true`, the header shows a "Preview" marker
+  and Home says the data and the API may still change. Optional, off unless
+  set. See `docs/guides/editing-the-site.md`.
+
+### Changed
+
+- The object list moved from `/` to `/objects`. Links to `/` now open the
+  Home page; object, comparison and Nights addresses are unchanged.
+
 ## [0.2.3] - 2026-12-08
 
 ### Fixed
