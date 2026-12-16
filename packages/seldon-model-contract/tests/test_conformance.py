@@ -2,6 +2,7 @@
 
 import io
 import unittest
+from dataclasses import replace
 from collections.abc import Sequence
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
@@ -13,6 +14,7 @@ from seldon_model_contract import (
     HeadRequest,
     InputKind,
     ObjectResult,
+    Outcome,
     OutputKind,
     Packet,
     Product,
@@ -21,6 +23,7 @@ from seldon_model_contract import (
     ValidatedRange,
 )
 from seldon_model_contract.conformance import check_package
+from seldon_model_contract.conformance.checks import load_samples
 from seldon_model_contract.conformance.__main__ import main
 
 ACCEPTED = frozenset(
@@ -293,7 +296,7 @@ class UnsupportedRequestStub(ConformingStub):
             declaration.heads,
         )
 
-    def outcome(self, packet: Packet, request: HeadRequest, batch_size: int):
+    def outcome(self, packet: Packet, request: HeadRequest, batch_size: int) -> Outcome:
         if request.head == "classification" and self.accepted_points(packet):
             return Refusal("unsupported_request", "no classifier", {})
         return super().outcome(packet, request, batch_size)
@@ -386,7 +389,7 @@ class Conforming1_1Stub(ConformingStub):
                 )
         return caveats
 
-    def outcome(self, packet: Packet, request: HeadRequest, batch_size: int):
+    def outcome(self, packet: Packet, request: HeadRequest, batch_size: int) -> Outcome:
         outcome = super().outcome(packet, request, batch_size)
         if isinstance(outcome, Refusal):
             return outcome
@@ -409,11 +412,32 @@ class DefaultsNotProducibleStub(Conforming1_1Stub):
 
 
 class UnproducibleAsUnknownBandStub(Conforming1_1Stub):
-    def outcome(self, packet: Packet, request: HeadRequest, batch_size: int):
+    def outcome(self, packet: Packet, request: HeadRequest, batch_size: int) -> Outcome:
         outcome = super().outcome(packet, request, batch_size)
         if isinstance(outcome, Refusal) and outcome.code == "unsupported_request":
             return Refusal("unknown_band", "band not producible", {"pairs": []})
         return outcome
+
+
+class ProducibleNotAcceptedStub(Conforming1_1Stub):
+    producible = PRODUCIBLE | {("ztf", "g")}
+
+
+class ProductForUnproducibleBandStub(Conforming1_1Stub):
+    def outcome(self, packet: Packet, request: HeadRequest, batch_size: int) -> Outcome:
+        outcome = super().outcome(packet, request, batch_size)
+        if isinstance(outcome, Refusal) and outcome.code == "unsupported_request":
+            return ConformingStub.outcome(self, packet, request, batch_size)
+        return outcome
+
+
+class ZeroPointRefusalStub(Conforming1_1Stub):
+    """Refuses every object that has a point without a zero point."""
+
+    def outcome(self, packet: Packet, request: HeadRequest, batch_size: int) -> Outcome:
+        if any(p.zero_point is None for p in packet.points):
+            return Refusal("missing_zero_point", "no zero point", {})
+        return super().outcome(packet, request, batch_size)
 
 
 class NoTruncationCaveatStub(Conforming1_1Stub):
@@ -438,7 +462,7 @@ class MiscountedTruncationStub(Conforming1_1Stub):
 
 
 class RefusesOverRangeStub(Conforming1_1Stub):
-    def outcome(self, packet: Packet, request: HeadRequest, batch_size: int):
+    def outcome(self, packet: Packet, request: HeadRequest, batch_size: int) -> Outcome:
         if len(self.accepted_points(packet)) > self.range.max_points:
             return Refusal("incompatible_checkpoint", "too many points", {})
         return super().outcome(packet, request, batch_size)
@@ -587,6 +611,43 @@ class Contract1_1Tests(unittest.TestCase):
         self,
     ) -> None:
         self.assertEqual(failed_checks(UnproducibleAsUnknownBandStub()), {"producible"})
+
+    def test_producible_pair_outside_accepted_fails_producible(self) -> None:
+        report = check_package(ProducibleNotAcceptedStub(), "stub", max_batch=12)
+        failures = {r.name: r.message for r in report.results if not r.passed}
+        self.assertEqual(set(failures), {"producible"})
+        self.assertIn("not accepted", failures["producible"])
+
+    def test_a_product_for_an_unproducible_band_fails_producible(self) -> None:
+        report = check_package(ProductForUnproducibleBandStub(), "stub", max_batch=12)
+        failures = {r.name: r.message for r in report.results if not r.passed}
+        self.assertEqual(set(failures), {"producible"})
+        self.assertIn("got a product", failures["producible"])
+
+    def test_the_data_refusal_the_object_earns_satisfies_producible(self) -> None:
+        stub = ZeroPointRefusalStub()
+        samples = [
+            replace(
+                p,
+                points=tuple(replace(pt, zero_point=None) for pt in p.points),
+            )
+            for p in load_samples()
+        ]
+        with mock.patch(
+            "seldon_model_contract.conformance.checks.load_samples",
+            return_value=samples,
+        ):
+            report = check_package(stub, "stub", max_batch=12)
+        results = {r.name: r for r in report.results}
+        self.assertTrue(results["producible"].passed, results["producible"].message)
+
+    def test_1_1_checks_are_not_applicable_to_a_1_0_package(self) -> None:
+        report = check_package(ConformingStub(), "stub", max_batch=12)
+        results = {r.name: r for r in report.results}
+        for name in ("registry", "producible", "ranges"):
+            with self.subTest(check=name):
+                self.assertTrue(results[name].passed)
+                self.assertTrue(results[name].message.startswith("not applicable"))
 
     def test_missing_truncation_caveat_fails_ranges(self) -> None:
         self.assertEqual(failed_checks(NoTruncationCaveatStub()), {"ranges"})
