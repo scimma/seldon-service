@@ -18,7 +18,6 @@ from importlib import metadata
 import numpy as np
 
 from seldon_model_contract import (
-    CONTRACT_VERSION,
     Caveat,
     CaveatCode,
     Declaration,
@@ -34,6 +33,7 @@ from seldon_model_contract import (
     Refusal,
     RefusalCode,
     TimeGrid,
+    ValidatedRange,
 )
 from seldon_reference_model import runtime
 from seldon_reference_model.errors import SeldonRejection
@@ -44,6 +44,9 @@ from seldon_reference_model.models.provenance import TRAINING_ZERO_POINT_MAG
 from seldon_reference_model.models.request import ObjectRequest
 
 DISTRIBUTION = "seldon-reference-model"
+CONTRACT = "1.1"
+"""The contract version this package implements, written out rather than read
+from the contract library, so installing a newer library does not change it."""
 FLUX_FORECAST = "flux_forecast"
 CLASSIFICATION = "classification"
 BASIS_PARAMETERS = "basis_parameters"
@@ -100,13 +103,21 @@ class ReferencePackage:
     """The ``seldon-reference`` model package."""
 
     def describe(self) -> Declaration:
-        """Return the checkpoint's accepted pairs and its three heads."""
+        """Return the checkpoint's accepted pairs and its three heads.
+
+        Every head declares the checkpoint's training minimum as its validated
+        range, since a sparse curve affects every product. No maximum is
+        declared: the package serves long curves whole, as it always has, and
+        nothing in the checkpoint records its longest training span.
+        """
         capabilities, _ = runtime.model_description()
+        pairs = frozenset(accepted_pairs(capabilities))
+        validated = ValidatedRange(min_points=capabilities.min_points)
         return Declaration(
             package_name=DISTRIBUTION,
             package_version=metadata.version(DISTRIBUTION),
-            contract_version=CONTRACT_VERSION,
-            accepted=frozenset(accepted_pairs(capabilities)),
+            contract_version=CONTRACT,
+            accepted=pairs,
             heads=(
                 HeadDeclaration(
                     FLUX_FORECAST,
@@ -116,16 +127,20 @@ class ReferencePackage:
                         InputKind.BANDS: tuple((LSST, b) for b in LSST_BANDS),
                     },
                     "Forecast flux and uncertainty at requested times and bands.",
+                    validated_range=validated,
+                    producible=pairs,
                 ),
                 HeadDeclaration(
                     CLASSIFICATION,
                     OutputKind.CLASS_PROBABILITIES,
                     description="Probability of each transient class.",
+                    validated_range=validated,
                 ),
                 HeadDeclaration(
                     BASIS_PARAMETERS,
                     OutputKind.NAMED_VALUES,
                     description="The decoder's interpretable basis parameters.",
+                    validated_range=validated,
                 ),
             ),
         )
@@ -206,11 +221,12 @@ class ReferencePackage:
         inputs = flux_request.for_object(packet.object_id) if flux_request else {}
         times = list(inputs.get(InputKind.TIMES, ()))
         bands = [tuple(b) for b in inputs.get(InputKind.BANDS, ())]
+        # The flux head can produce every band the checkpoint accepts.
         unknown = [b for b in bands if b not in pairs]
         if unknown:
             obj.flux_refusal = Refusal(
-                RefusalCode.UNKNOWN_BAND.value,
-                "a requested band is not one this package accepts",
+                RefusalCode.UNSUPPORTED_REQUEST.value,
+                "a requested band is not one the flux head can produce",
                 {"pairs": [list(b) for b in unknown]},
             )
         obj.grid_requested = bool(times and bands and not unknown)

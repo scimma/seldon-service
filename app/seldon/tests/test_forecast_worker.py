@@ -525,6 +525,38 @@ class OutcomeTests(TestCase):
         self.assertIn("solar_conjunction", text)
         self.assertNotIn("sparse_light_curve", text)
 
+    def test_codes_added_in_contract_1_1_are_known_and_not_logged(self) -> None:
+        """The flux head returns truncated_light_curve and classification
+        refuses with unsupported_request; both are stored and neither is
+        logged as an unknown code."""
+        caveat = Caveat(
+            "truncated_light_curve", {"n_observations": 300, "max_points": 256}
+        )
+
+        def answer(packet: Packet, request: HeadRequest) -> Outcome | None:
+            if request.head == CLASSES:
+                return Refusal("unsupported_request", "band not producible", {})
+            payload = {
+                "times": [61000.0],
+                "bands": [["lsst", "r"]],
+                "flux": [1.0],
+                "flux_err": [0.1],
+                "zero_point": 31.4,
+            }
+            return Product(OutputKind.FLUX_SERIES, payload, (caveat,))
+
+        worker = started(StubPackage(answer=answer))
+        owe(1)
+
+        with self.assertNoLogs("seldon.forecasting", level="WARNING"):
+            worker.run(until_idle=True)
+
+        self.assertEqual(
+            StoredProduct.objects.get().caveats,
+            [{"code": "truncated_light_curve", "detail": caveat.detail}],
+        )
+        self.assertEqual(HeadRefusal.objects.get().code, "unsupported_request")
+
     def test_head_disabled_after_enablement_keeps_its_enabled_window(self) -> None:
         """The flux head is enabled at T0 and disabled at T2. A detection owed
         at T1 is still served; one owed at T3 is not claimed for it, though

@@ -21,8 +21,15 @@ from seldon_model_contract.heads import (
     InputKind,
     OutputKind,
     TimeGrid,
+    ValidatedRange,
 )
 from seldon_model_contract.packets import Packet, Point
+from seldon_model_contract.registry import (
+    REGISTRY,
+    is_registered,
+    registered_bands,
+    registered_surveys,
+)
 from seldon_model_contract.results import (
     Caveat,
     ObjectResult,
@@ -36,7 +43,12 @@ from seldon_model_contract.version import (
     ContractVersion,
     is_supported,
 )
-from seldon_model_contract.vocabulary import CaveatCode, RefusalCode
+from seldon_model_contract.vocabulary import (
+    CaveatCode,
+    RefusalCode,
+    caveat_known_at,
+    refusal_known_at,
+)
 
 __all__ = [
     "CONTRACT_VERSION",
@@ -54,13 +66,20 @@ __all__ = [
     "OutputKind",
     "Packet",
     "PackageNotFoundError",
+    "REGISTRY",
     "Point",
     "Product",
     "Refusal",
     "RefusalCode",
     "TimeGrid",
+    "ValidatedRange",
+    "caveat_known_at",
+    "is_registered",
     "is_supported",
     "load_package",
     "outcome_from_dict",
+    "refusal_known_at",
+    "registered_bands",
     "registered_names",
+    "registered_surveys",
 ]

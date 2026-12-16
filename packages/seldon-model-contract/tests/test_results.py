@@ -14,6 +14,7 @@ from seldon_model_contract import (
     Product,
     Refusal,
     TimeGrid,
+    ValidatedRange,
 )
 
 
@@ -146,6 +147,97 @@ class DeclarationTests(unittest.TestCase):
         data["heads"][1]["output_kind"] = "hologram"
         with self.assertRaisesRegex(ValueError, "output_kind is not a known kind"):
             Declaration.from_dict(data)
+
+
+class HeadFieldsAddedIn1_1Tests(unittest.TestCase):
+    """The optional head fields contract 1.1 added."""
+
+    def flux_head(self, **fields) -> HeadDeclaration:
+        return HeadDeclaration(
+            "flux_forecast",
+            OutputKind.FLUX_SERIES,
+            {
+                InputKind.TIMES: TimeGrid(0.0, 60.0, 1.0),
+                InputKind.BANDS: (("lsst", "g"),),
+            },
+            **fields,
+        )
+
+    def test_a_1_0_head_serializes_without_new_keys(self) -> None:
+        self.assertEqual(
+            set(self.flux_head().to_dict()),
+            {"name", "output_kind", "inputs", "description"},
+        )
+        self.assertEqual(self.flux_head().fields_added_in_1_1(), ())
+
+    def test_all_three_fields_round_trip(self) -> None:
+        flux = self.flux_head(
+            validated_range=ValidatedRange(
+                min_points=8, max_points=256, max_eval_span_days=1104.0
+            ),
+            producible=frozenset({("lsst", "g"), ("lsst", "r")}),
+        )
+        redshift = HeadDeclaration(
+            "redshift", OutputKind.SCALAR, uncertainty_calibrated=False
+        )
+        for head in (flux, redshift):
+            again = HeadDeclaration.from_dict(round_trip(head.to_dict()))
+            self.assertEqual(again, head)
+            self.assertEqual(again.to_dict(), head.to_dict())
+        self.assertEqual(
+            flux.to_dict()["validated_range"],
+            {"min_points": 8, "max_points": 256, "max_eval_span_days": 1104.0},
+        )
+        self.assertEqual(flux.to_dict()["producible"], [["lsst", "g"], ["lsst", "r"]])
+        self.assertIs(redshift.to_dict()["uncertainty_calibrated"], False)
+        self.assertEqual(flux.fields_added_in_1_1(), ("validated_range", "producible"))
+        self.assertEqual(redshift.fields_added_in_1_1(), ("uncertainty_calibrated",))
+
+    def test_a_range_may_set_only_some_bounds(self) -> None:
+        head = self.flux_head(validated_range=ValidatedRange(max_eval_span_days=400.0))
+        self.assertEqual(
+            head.to_dict()["validated_range"], {"max_eval_span_days": 400.0}
+        )
+        again = HeadDeclaration.from_dict(round_trip(head.to_dict()))
+        self.assertIsNone(again.validated_range.min_points)
+
+    def test_calibration_is_only_for_scalar_heads(self) -> None:
+        with self.assertRaisesRegex(
+            ValueError, r"head\[flux_forecast\]\.uncertainty_calibrated"
+        ):
+            self.flux_head(uncertainty_calibrated=True)
+
+    def test_calibration_must_be_true_or_false(self) -> None:
+        data = HeadDeclaration("z", OutputKind.SCALAR).to_dict()
+        data["uncertainty_calibrated"] = "yes"
+        with self.assertRaisesRegex(ValueError, r"head\[z\]\.uncertainty_calibrated"):
+            HeadDeclaration.from_dict(data)
+
+    def test_producible_needs_a_bands_input(self) -> None:
+        with self.assertRaisesRegex(ValueError, r"head\[c\]\.producible"):
+            HeadDeclaration(
+                "c",
+                OutputKind.CLASS_PROBABILITIES,
+                producible=frozenset({("lsst", "g")}),
+            )
+
+    def test_range_bounds_are_checked(self) -> None:
+        with self.assertRaisesRegex(ValueError, "min_points"):
+            ValidatedRange(min_points=40, max_points=30)
+        with self.assertRaisesRegex(ValueError, "max_points"):
+            ValidatedRange(max_points=0)
+        with self.assertRaisesRegex(ValueError, "max_eval_span_days"):
+            ValidatedRange(max_eval_span_days=-1.0)
+        with self.assertRaisesRegex(ValueError, "at least one"):
+            ValidatedRange()
+
+    def test_a_stored_1_0_head_parses_with_new_fields_absent(self) -> None:
+        head = HeadDeclaration.from_dict(
+            {"name": "c", "output_kind": "class_probabilities", "inputs": {}}
+        )
+        self.assertIsNone(head.validated_range)
+        self.assertIsNone(head.uncertainty_calibrated)
+        self.assertIsNone(head.producible)
 
 
 class HeadRequestTests(unittest.TestCase):

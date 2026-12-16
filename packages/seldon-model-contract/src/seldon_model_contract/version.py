@@ -9,7 +9,14 @@ is no newer than the service knows.
 
 from dataclasses import dataclass
 
-CONTRACT_VERSION = "1.0"
+CONTRACT_VERSION = "1.1"
+
+CONTRACT_1_0 = "1.0"
+"""The first contract version: the codes every version knows."""
+
+CONTRACT_1_1 = "1.1"
+"""The version that added the survey registry, ``unsupported_request``,
+``truncated_light_curve``, and the optional head fields."""
 
 
 @dataclass(frozen=True, order=True)
@@ -47,6 +54,24 @@ class ContractVersion:
         return f"{self.major}.{self.minor}"
 
 
+def at_least(version: str, minimum: str) -> bool:
+    """Whether ``version`` is ``minimum`` or a later minor of the same major.
+
+    Args:
+        version: A contract version, such as the one a package declares.
+        minimum: The version a rule or code was introduced in.
+
+    Returns:
+        ``True`` when the majors match and ``version`` is not older.
+
+    Raises:
+        ValueError: When either version cannot be parsed.
+    """
+    have = ContractVersion.parse(version)
+    need = ContractVersion.parse(minimum)
+    return have.major == need.major and have.minor >= need.minor
+
+
 def is_supported(package_version: str, service_version: str = CONTRACT_VERSION) -> bool:
     """Whether a service at ``service_version`` can serve a package's version.
 
@@ -60,6 +85,4 @@ def is_supported(package_version: str, service_version: str = CONTRACT_VERSION) 
     Raises:
         ValueError: When either version cannot be parsed.
     """
-    package = ContractVersion.parse(package_version)
-    service = ContractVersion.parse(service_version)
-    return package.major == service.major and package.minor <= service.minor
+    return at_least(service_version, package_version)

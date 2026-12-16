@@ -18,6 +18,7 @@ from seldon_model_contract import (
     Point,
     Product,
     Refusal,
+    is_registered,
     load_package,
 )
 
@@ -355,7 +356,7 @@ class ObjectHandlingTests(unittest.TestCase):
             with self.subTest(head=head):
                 self.assertEqual(untrained_detail(outcomes[head]), untrained)
 
-    def test_requested_band_outside_the_vocabulary_refuses_only_the_flux_head(
+    def test_requested_band_outside_the_producible_bands_refuses_only_the_flux_head(
         self,
     ) -> None:
         packet = lsst_packet("x", 40)
@@ -367,8 +368,21 @@ class ObjectHandlingTests(unittest.TestCase):
         outcomes = {
             r.object_id: r for r in ReferencePackage().predict([packet], head_requests)
         }["x"].outcomes
-        self.assertEqual(outcomes["flux_forecast"].code, "unknown_band")
+        self.assertEqual(outcomes["flux_forecast"].code, "unsupported_request")
         self.assertIsInstance(outcomes["classification"], Product)
+
+    def test_a_curve_longer_than_256_points_is_served_whole_without_a_caveat(
+        self,
+    ) -> None:
+        # The package declares no maximum, so it neither truncates nor
+        # reports truncation.
+        packet = lsst_packet("long", 300)
+        outcomes = ReferencePackage().predict([packet], requests([packet]))[0].outcomes
+        for head in HEADS:
+            with self.subTest(head=head):
+                self.assertIsInstance(outcomes[head], Product)
+                codes = {c.code for c in outcomes[head].caveats}
+                self.assertNotIn("truncated_light_curve", codes)
 
 
 class EntryPointTests(unittest.TestCase):
@@ -380,6 +394,21 @@ class EntryPointTests(unittest.TestCase):
         self.assertIn(("roman", "F062"), declaration.accepted)
         self.assertNotIn(("ztf", "g"), declaration.accepted)
         self.assertEqual([h.name for h in declaration.heads], list(HEADS))
+
+    def test_declaration_is_contract_1_1(self) -> None:
+        declaration = load_package("seldon-reference").describe()
+        self.assertEqual(declaration.contract_version, "1.1")
+        self.assertEqual(declaration.package_version, "2.1.0")
+        for head in declaration.heads:
+            with self.subTest(head=head.name):
+                self.assertEqual(head.validated_range.min_points, 32)
+                self.assertIsNone(head.validated_range.max_points)
+                self.assertIsNone(head.validated_range.max_eval_span_days)
+        flux = declaration.head("flux_forecast")
+        self.assertEqual(flux.producible, declaration.accepted)
+        self.assertEqual(len(flux.producible), 43)
+        for survey, band in declaration.accepted:
+            self.assertTrue(is_registered(survey, band, "1.1"), (survey, band))
 
 
 if __name__ == "__main__":

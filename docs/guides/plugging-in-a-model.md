@@ -50,7 +50,7 @@ this:
 name = "seldon-reference-model"
 version = "2.0.0"
 requires-python = ">=3.11"
-dependencies = ["seldon-model-contract>=1.0,<2", "numpy", "omegaconf", "pyyaml"]
+dependencies = ["seldon-model-contract>=1.1,<2", "numpy", "omegaconf", "pyyaml"]
 
 [project.entry-points."seldon.model_packages"]
 seldon-reference = "seldon_reference_model.package:ReferencePackage"
@@ -85,8 +85,14 @@ the package itself; a problem with one object is that object's refusal.
 
 `describe()` returns a `Declaration` (SPEC.md section 4). It names:
 
-- `package_name`, `package_version`, and `contract_version` (use the
-  `CONTRACT_VERSION` constant from `seldon_model_contract`);
+- `package_name`, `package_version`, and `contract_version`. Write the
+  contract version as a literal string, such as `"1.1"`, not the library's
+  `CONTRACT_VERSION` constant: the constant follows whichever contract
+  library is installed, so your package would start claiming a newer
+  contract, and be checked against its rules, the day the library moves
+  (SPEC.md section 1). Require at least that contract library in your
+  `pyproject.toml` (`seldon-model-contract>=1.1,<2`), so an older service
+  image refuses to install your package instead of failing when it loads;
 - `accepted`: every `(survey, band)` pair the package can use;
 - `heads`: one `HeadDeclaration` per decoder head.
 
@@ -96,18 +102,28 @@ separately. The reference package derives its accepted pairs from the
 checkpoint's band list; see `accepted_pairs` in
 `src/seldon_reference_model/package.py`.
 
+Name filters only by the registered survey names and band spellings in
+SPEC.md section 13: `lsst`, `ztf`, `ps1`, `des`, `roman`, and `jwst`, with
+each survey's bands spelled exactly as listed there. Matching is
+case-sensitive, so DES `y` is registered and `Y` is not. The kit fails a 1.1
+package that names any other pair. If your model needs a survey or band the
+registry lacks, ask the service team to add it in a minor contract version
+rather than inventing a spelling (see section 3).
+
 Each head names an output kind and the inputs it takes by default:
 
 ```python
 from seldon_model_contract import (
-    CONTRACT_VERSION, Declaration, HeadDeclaration, InputKind, OutputKind, TimeGrid,
+    Declaration, HeadDeclaration, InputKind, OutputKind, TimeGrid, ValidatedRange,
 )
+
+ACCEPTED = frozenset({("lsst", "g"), ("lsst", "r"), ("ztf", "g")})
 
 Declaration(
     package_name="my-model",
     package_version="1.0.0",
-    contract_version=CONTRACT_VERSION,
-    accepted=frozenset({("lsst", "g"), ("lsst", "r"), ("ztf", "g")}),
+    contract_version="1.1",
+    accepted=ACCEPTED,
     heads=(
         HeadDeclaration(
             "flux_forecast",
@@ -119,11 +135,22 @@ Declaration(
                 InputKind.BANDS: (("lsst", "g"), ("lsst", "r")),
             },
             "Forecast flux and uncertainty at requested times and bands.",
+            validated_range=ValidatedRange(
+                min_points=8, max_points=256, max_eval_span_days=1104.0
+            ),
+            producible=ACCEPTED,
         ),
         HeadDeclaration(
             "classification",
             OutputKind.CLASS_PROBABILITIES,
             description="Probability of each transient class.",
+            validated_range=ValidatedRange(min_points=8, max_points=256),
+        ),
+        HeadDeclaration(
+            "redshift",
+            OutputKind.SCALAR,
+            description="Photometric redshift; its uncertainty is indicative.",
+            uncertainty_calibrated=False,
         ),
     ),
 )
@@ -140,6 +167,21 @@ Declaration(
 - **Embeddings are not products.** Latent vectors and other internals stay
   inside the package and never appear in payloads (SPEC.md section 6).
 
+Three optional head fields, added in contract 1.1, say what a head can stand
+behind (SPEC.md section 4). Leave out any you have nothing to put in:
+
+- `validated_range`: the input range the head was trained and checked on.
+  `min_points` and `max_points` bound the number of points; `max_eval_span_days`
+  bounds how far requested times may reach. Section 3 below says where the
+  numbers come from and what each bound obliges you to report.
+- `producible`: on a head with a `bands` input, every `[survey, band]` pair it
+  can return. Each must also be in `accepted`, and the head's default bands
+  must be among them. A band the head can produce but saw no training data
+  for still belongs here; its products carry `untrained_band`.
+- `uncertainty_calibrated`: on a `scalar` head, `False` when its uncertainty
+  is only indicative (for example, dominated by a training noise floor
+  rather than a calibrated posterior), `True` when it is calibrated.
+
 ## 3. Refusals and caveats
 
 The package, not the service, decides when to refuse an object and which
@@ -154,6 +196,52 @@ range. The rules are in SPEC.md:
 - section 11 says an unknown code is kept by the service but fails the
   conformance kit, so propose new codes as a minor contract version rather
   than inventing them.
+
+Contract 1.1 added two codes and narrowed one:
+
+- `unsupported_request` refuses a requested input the head cannot serve: a
+  band outside its producible pairs, or times past its validated span. An
+  operator who enables a head with such a band gets this refusal, not
+  `unknown_band`, which still means the object's own points are all in pairs
+  you do not accept. When both apply, the problem with the object's data
+  wins: refuse with `unknown_band`, `missing_zero_point`, or
+  `no_usable_observations` first (SPEC.md section 8).
+- `incompatible_checkpoint` now covers only a reason other than a requested
+  input: an unknown head, or an object outside your validated range that you
+  will not serve.
+- `truncated_light_curve` says the product was computed from fewer points
+  than the object has, because it had more than the head's `max_points`.
+  Its detail names `n_observations` and `max_points`.
+
+**Where the validated range comes from.** Measure it from your training set:
+the fewest and most points a training light curve had, and the longest span
+from a training curve's first point to its last. The modular package, for
+example, measured its longest ELAsTiCC training curve at 1104 days. Declare
+only a bound you can measure. The reference package declares its checkpoint's
+32-point training minimum and leaves maximum points and span undeclared,
+because nothing in the checkpoint records them; it therefore never truncates
+and never reports a span caveat.
+
+**What each declared bound obliges you to do** (SPEC.md section 9 defines the
+counting). Points are your accepted points, detections and non-detections
+alike, counted before any truncation; the evaluation span runs from the
+earliest of them to the latest requested time.
+
+- Fewer points than `min_points`: add `sparse_light_curve`.
+- More points than `max_points`: compute the product from at most that many
+  points, chosen so that the result does not depend on the order points
+  arrive in (evenly spaced in time works), and add `truncated_light_curve`.
+- Requested times past `max_eval_span_days`: add `eval_span_beyond_training`.
+
+You may refuse instead of caveating. Use `incompatible_checkpoint` for too
+many points and `unsupported_request` for times past the span; the kit
+accepts any refusal.
+
+**Asking for new vocabulary.** The service team keeps the refusal and caveat
+codes and the survey registry closed, so every package and broker reads them
+the same way. If none fits, open an issue on `scimma/seldon-service` naming
+the code, survey, or band you need, what it means, and the case it covers. It
+arrives in the next minor contract version, which your package then declares.
 
 The service stores every refusal and caveat it receives and never strips one.
 A product that hides a reason you could not defend is the one thing the
@@ -194,6 +282,25 @@ Make CI fail on a non-zero exit. The kit checks, among other things, batch
 independence (SPEC.md section 7), the refusal and caveat vocabularies
 (sections 8, 9, and 11), and that points from pairs you do not accept are
 excluded or refused with a reason (section 10).
+
+The kit judges your package by the contract version it declares (SPEC.md
+section 12). A 1.0 package gets the 1.0 checks and fails only if it uses a
+code or field 1.1 added. If your package was written to the 1.0 version of
+this guide, it sets `contract_version=CONTRACT_VERSION`, which reads `"1.1"`
+once the contract library is 1.1: change it to the literal `"1.0"` before
+upgrading the library, or adopt 1.1 on purpose. A 1.1 package also gets three more:
+
+- `registry`: every accepted, default-band, and producible pair is in
+  section 13;
+- `producible`: each head's default bands are among its producible pairs,
+  and a request for a registered band outside them is refused with
+  `unsupported_request`;
+- `ranges`: products outside a declared `validated_range` carry the caveat
+  section 9 calls for. The kit tests this on the sample packets, on synthetic
+  objects at each declared bound, on an over-long curve sent in two point
+  orders (whose results must agree), and on a request whose times reach past
+  the declared span. It can see the caveat and its detail, not how many
+  points your model actually used.
 
 For the reference package, the same check runs in the worker image through
 `run/seldonctl slim_dev worker-test`.
