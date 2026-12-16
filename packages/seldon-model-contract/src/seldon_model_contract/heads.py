@@ -155,6 +155,87 @@ def _template_to_json(value: Any) -> Any:
     return [list(p) for p in value]
 
 
+def _positive_int(value: Any, field: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{field} must be a positive integer")
+    return value
+
+
+@dataclass(frozen=True)
+class ValidatedRange:
+    """The range of input a head was trained and checked on (contract 1.1).
+
+    Each bound is optional; declare only one you can measure. SPEC.md
+    section 9 defines how points and the evaluation span are counted.
+
+    Attributes:
+        min_points: Fewest points the head was validated on.
+        max_points: Most points the head was validated on.
+        max_eval_span_days: Longest span, in days, from an object's earliest
+            accepted point to its latest requested time.
+    """
+
+    min_points: int | None = None
+    max_points: int | None = None
+    max_eval_span_days: float | None = None
+
+    def __post_init__(self) -> None:
+        where = "validated_range"
+        if self.min_points is None and self.max_points is None:
+            if self.max_eval_span_days is None:
+                raise ValueError(f"{where} must set at least one bound")
+        if self.min_points is not None:
+            _positive_int(self.min_points, f"{where}.min_points")
+        if self.max_points is not None:
+            _positive_int(self.max_points, f"{where}.max_points")
+        if self.max_eval_span_days is not None:
+            span = _checks.number(
+                self.max_eval_span_days, f"{where}.max_eval_span_days"
+            )
+            if span <= 0:
+                raise ValueError(f"{where}.max_eval_span_days must be positive")
+            object.__setattr__(self, "max_eval_span_days", span)
+        if (
+            self.min_points is not None
+            and self.max_points is not None
+            and self.min_points > self.max_points
+        ):
+            raise ValueError(f"{where}.min_points must not exceed max_points")
+
+    @classmethod
+    def from_dict(cls, data: Any, where: str) -> "ValidatedRange":
+        """Build a range from its JSON form.
+
+        Args:
+            data: An object with any of the three bounds.
+            where: The range's location, for error messages.
+
+        Returns:
+            The range.
+
+        Raises:
+            ValueError: When a bound is malformed or none is set.
+        """
+        data = _checks.mapping(data, where)
+        try:
+            return cls(
+                min_points=data.get("min_points"),
+                max_points=data.get("max_points"),
+                max_eval_span_days=data.get("max_eval_span_days"),
+            )
+        except ValueError as error:
+            raise ValueError(str(error).replace("validated_range", where, 1)) from error
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return the range's JSON form, with only the bounds that are set."""
+        bounds = {
+            "min_points": self.min_points,
+            "max_points": self.max_points,
+            "max_eval_span_days": self.max_eval_span_days,
+        }
+        return {k: v for k, v in bounds.items() if v is not None}
+
+
 @dataclass(frozen=True)
 class HeadDeclaration:
     """One decoder head a package offers.
@@ -165,17 +246,56 @@ class HeadDeclaration:
         inputs: Default input templates by kind. Its keys are the input kinds
             the head needs; a head that needs none has an empty mapping.
         description: One sentence for operators and the developer guide.
+        validated_range: The input range the head was validated on, or
+            ``None``. Added in contract 1.1.
+        uncertainty_calibrated: On a ``scalar`` head, whether its uncertainty
+            is calibrated; ``None`` when not stated. Added in contract 1.1.
+        producible: The ``(survey, band)`` pairs a head with a ``bands`` input
+            can return, or ``None``. Added in contract 1.1.
     """
 
     name: str
     output_kind: OutputKind
     inputs: Mapping[InputKind, Any] = field(default_factory=dict)
     description: str = ""
+    validated_range: ValidatedRange | None = None
+    uncertainty_calibrated: bool | None = None
+    producible: frozenset[tuple[str, str]] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "output_kind", OutputKind(self.output_kind))
         inputs = {InputKind(kind): value for kind, value in self.inputs.items()}
         object.__setattr__(self, "inputs", MappingProxyType(inputs))
+        where = f"head[{self.name}]"
+        if self.uncertainty_calibrated is not None:
+            if not isinstance(self.uncertainty_calibrated, bool):
+                raise ValueError(
+                    f"{where}.uncertainty_calibrated must be true or false"
+                )
+            if self.output_kind is not OutputKind.SCALAR:
+                raise ValueError(
+                    f"{where}.uncertainty_calibrated is allowed only on a scalar head"
+                )
+        if self.producible is not None:
+            if InputKind.BANDS not in inputs:
+                raise ValueError(
+                    f"{where}.producible is allowed only on a head with a bands input"
+                )
+            pairs = frozenset(
+                _checks.pair(p, f"{where}.producible") for p in self.producible
+            )
+            if not pairs:
+                raise ValueError(f"{where}.producible must name at least one pair")
+            object.__setattr__(self, "producible", pairs)
+
+    def fields_added_in_1_1(self) -> tuple[str, ...]:
+        """Name the contract 1.1 fields this head sets.
+
+        Returns:
+            The field names, in declaration order; empty for a 1.0 head.
+        """
+        names = ("validated_range", "uncertainty_calibrated", "producible")
+        return tuple(n for n in names if getattr(self, n) is not None)
 
     @classmethod
     def from_dict(cls, data: Any, where: str = "head") -> "HeadDeclaration":
@@ -204,21 +324,52 @@ class HeadDeclaration:
         for key, value in _checks.mapping(data.get("inputs") or {}, where).items():
             kind = _checks.enum_member(InputKind, key, f"{where}.inputs.{key}")
             inputs[kind] = parse_template(kind, value, f"{where}.inputs.{key}")
+        validated_range = data.get("validated_range")
+        producible = data.get("producible")
         return cls(
             name=name,
             output_kind=output_kind,
             inputs=inputs,
             description=str(data.get("description") or ""),
+            validated_range=(
+                None
+                if validated_range is None
+                else ValidatedRange.from_dict(
+                    validated_range, f"{where}.validated_range"
+                )
+            ),
+            uncertainty_calibrated=data.get("uncertainty_calibrated"),
+            producible=(
+                None
+                if producible is None
+                else frozenset(
+                    _checks.pair(p, f"{where}.producible[{i}]")
+                    for i, p in enumerate(
+                        _checks.sequence(producible, f"{where}.producible")
+                    )
+                )
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
-        """Return the declaration's JSON form."""
-        return {
+        """Return the declaration's JSON form.
+
+        A contract 1.1 field appears only when it is set, so a 1.0 head
+        serializes exactly as it did under contract 1.0.
+        """
+        data: dict[str, Any] = {
             "name": self.name,
             "output_kind": self.output_kind.value,
             "inputs": {k.value: _template_to_json(v) for k, v in self.inputs.items()},
             "description": self.description,
         }
+        if self.validated_range is not None:
+            data["validated_range"] = self.validated_range.to_dict()
+        if self.uncertainty_calibrated is not None:
+            data["uncertainty_calibrated"] = self.uncertainty_calibrated
+        if self.producible is not None:
+            data["producible"] = [list(p) for p in sorted(self.producible)]
+        return data
 
 
 @dataclass(frozen=True)

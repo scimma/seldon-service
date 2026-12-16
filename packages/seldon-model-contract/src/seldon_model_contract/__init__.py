@@ -21,6 +21,7 @@ from seldon_model_contract.heads import (
     InputKind,
     OutputKind,
     TimeGrid,
+    ValidatedRange,
 )
 from seldon_model_contract.packets import Packet, Point
 from seldon_model_contract.registry import (
@@ -71,6 +72,7 @@ __all__ = [
     "Refusal",
     "RefusalCode",
     "TimeGrid",
+    "ValidatedRange",
     "caveat_known_at",
     "is_registered",
     "is_supported",
