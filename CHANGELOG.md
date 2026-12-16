@@ -8,6 +8,28 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-16
+
+### Fixed
+
+- The consumer recorded a suspected stream gap for every broker on every
+  night, and before, after and between Rubin's bursts, because it treated any
+  broker quiet for the silence period inside a fixed UTC night window as a
+  gap. A broker's silence now adds up only while another broker is
+  delivering: when every broker is quiet at once, Rubin is not sending and
+  nothing is recorded. A pause adds nothing, and a lull in a sparse or bursty
+  stream does not restart the count. The night hours no longer affect gaps;
+  they still set the `seldon_night_window` gauge (#29, #41).
+
+### Added
+
+- `seldon_consumer_heartbeat_age_seconds`: each consumer instance records a
+  heartbeat about once a minute after a cycle whose batches committed, so a
+  stopped or stalled consumer can be told from a quiet night. Migration 0012
+  adds its table. The alert rules that use it, and the relative
+  broker-silence rule, change in the gitops repository after this release
+  (#41).
+
 ## [0.3.0] - 2026-12-09
 
 ### Added
