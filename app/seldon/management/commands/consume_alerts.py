@@ -18,10 +18,13 @@ ahead would lose it. Intake skips the adapters report are stored and then
 acknowledged; gaps they report are stored as stream gaps. Each newly stored
 alert, skips included, is counted in the intake-lag record with the
 consumer's clock, read as its batch commits, as its commit time. A broker
-that delivers nothing for longer than the silence period during the Rubin
-night is recorded as a suspected gap. Pending detections are swept at start
-and every hour. The wall time spent in each intake stage is logged every
-five minutes and once at shutdown.
+that delivers nothing for longer than the silence period while another
+broker is delivering is recorded as a suspected gap; every broker quiet at
+once is Rubin not sending, not a broker's gap. Each consumer records a
+heartbeat about once a minute, whether or not anything arrived, so a
+consumer that has stopped can be told from a quiet night. Pending detections
+are swept at start and every hour. The wall time spent in each intake stage
+is logged every five minutes and once at shutdown.
 
 Several consumer processes may run at once, in the same consumer groups,
 each reading every broker; Kafka spreads the partitions among them. A
@@ -55,6 +58,7 @@ import signal
 import socket
 import threading
 from collections import deque
+from dataclasses import dataclass
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from types import FrameType
@@ -81,7 +85,7 @@ from seldon.infrastructure.brokers import (
 )
 from seldon.intake.engine import is_concurrency_conflict, process_batch, sweep_pending
 from seldon.intake.timing import DEFAULT_TIMING_SECONDS, Stage, StageTimer
-from seldon.models import ConsumerLastCommit, StreamGap
+from seldon.models import ConsumerHeartbeat, ConsumerLastCommit, StreamGap
 
 logger = logging.getLogger("seldon.consumer")
 
@@ -91,6 +95,13 @@ DEFAULT_POLL_TIMEOUT = 1.0
 
 #: Most alerts taken from one broker in one poll.
 DEFAULT_MAX_MESSAGES = 100
+
+#: How recently a broker must have committed to count as delivering, when
+#: judging whether another broker's silence is a gap.
+DELIVERING_WINDOW = timedelta(minutes=10)
+
+#: How often each consumer records its heartbeat, in seconds.
+DEFAULT_HEARTBEAT_SECONDS = 60.0
 
 #: How often pending detections are swept, in minutes.
 DEFAULT_SWEEP_MINUTES = 60.0
@@ -197,6 +208,27 @@ def night_window(
     return None
 
 
+@dataclass
+class _Silence:
+    """How long one broker has been silent while another delivered.
+
+    Attributes:
+        commit: The broker's latest commit when this stretch began; a newer
+            commit ends the stretch.
+        started: The first check in the stretch at which another broker
+            was delivering, or ``None`` before there was one.
+        silent: The time between checks, each capped at
+            ``DELIVERING_WINDOW``, summed over the checks at which another
+            broker was delivering.
+        checked: When the stretch was last checked.
+    """
+
+    commit: datetime
+    started: datetime | None
+    silent: timedelta
+    checked: datetime
+
+
 class _Broker:
     """One adapter and what the consumer tracks for it.
 
@@ -233,6 +265,7 @@ class IntakeConsumer:
         sweep_interval: timedelta = timedelta(minutes=DEFAULT_SWEEP_MINUTES),
         refresh_interval: timedelta = timedelta(minutes=DEFAULT_REFRESH_MINUTES),
         refresh_time_cap: timedelta = timedelta(seconds=DEFAULT_REFRESH_SECONDS),
+        heartbeat_interval: timedelta = timedelta(seconds=DEFAULT_HEARTBEAT_SECONDS),
         clock: Callable[[], datetime] = utc_now,
         sleep: Callable[[float], None] | None = None,
         before_cycle: Callable[[], None] | None = None,
@@ -247,8 +280,7 @@ class IntakeConsumer:
         Args:
             adapters: One adapter per broker to read.
             thresholds: Every enabled qualifying broker's thresholds.
-            intake: The silence period, the Rubin night's hours, and the
-                batch size.
+            intake: The silence period and the batch size.
             poll_timeout: How long to wait after a cycle in which no broker
                 returned an alert, in seconds; every poll itself is made
                 without waiting.
@@ -257,6 +289,7 @@ class IntakeConsumer:
             refresh_interval: How often to refresh the stored forecast
                 comparison.
             refresh_time_cap: The most time one comparison refresh spends.
+            heartbeat_interval: How often to record the heartbeat.
             clock: Returns the current aware UTC time; also the commit time
                 each alert's intake lag is measured to.
             sleep: Waits a number of seconds; by default a wait that
@@ -280,13 +313,15 @@ class IntakeConsumer:
         self._adapters = list(adapters)
         self._thresholds = dict(thresholds)
         self._silence = timedelta(minutes=intake.silence_minutes)
-        self._night_hours = (intake.night_start_utc_hour, intake.night_end_utc_hour)
         self._poll_timeout = poll_timeout
         self._max_messages = max_messages
         self._batch_size = intake.batch_size
         self._sweep_interval = sweep_interval
         self._refresh_interval = refresh_interval
         self._refresh_time_cap = refresh_time_cap
+        self._heartbeat_interval = heartbeat_interval
+        self._next_heartbeat: datetime | None = None
+        self._silences: dict[str, _Silence] = {}
         self._clock = clock
         self._stopping = threading.Event()
         self._sleep = sleep or (lambda seconds: self._stopping.wait(seconds))
@@ -351,7 +386,11 @@ class IntakeConsumer:
 
     def _cycle(self, brokers: list[_Broker]) -> int | None:
         """Record baselines, sweep and refresh the comparison if due, store
-        gaps, read each broker once, check silence.
+        gaps, read each broker once, record the heartbeat, check silence.
+
+        The heartbeat is recorded only once every broker's batches in the
+        cycle are committed, so a batch that fails on every attempt lets its
+        age grow while intake stalls.
 
         Each broker is polled without waiting, unless alerts it returned
         earlier are still queued (a database error left them unacknowledged):
@@ -382,9 +421,10 @@ class IntakeConsumer:
             taken += len(broker.queue)
             if not self._drain(broker):
                 return None
-        if not self._check_silence(brokers):
+        self._beat_if_due()
+        if not self._check_silence(brokers) or not self._store_gaps():
             return None
-        return taken if self._store_gaps() else None
+        return taken
 
     def _drain(self, broker: _Broker) -> bool:
         """Handle a broker's queued alerts in batches, in order.
@@ -461,6 +501,26 @@ class IntakeConsumer:
             return False
         self._baselined = True
         return True
+
+    def _beat_if_due(self) -> None:
+        """Record this consumer's heartbeat after its first cycle whose
+        batches all committed, and every interval after that.
+
+        A database error is logged and the heartbeat is tried again on the
+        next cycle; it never stops the cycle, since intake has its own
+        outage handling.
+        """
+        now = self._clock()
+        if self._next_heartbeat is not None and now < self._next_heartbeat:
+            return
+        try:
+            with transaction.atomic():
+                ConsumerHeartbeat.beat(self._instance, now)
+        except DatabaseError:
+            logger.exception("Database error recording the consumer heartbeat")
+            self._reset_connection()
+            return
+        self._next_heartbeat = now + self._heartbeat_interval
 
     def _sweep_if_due(self) -> bool:
         """Sweep pending detections at start and every sweep interval.
@@ -575,15 +635,18 @@ class IntakeConsumer:
         )
 
     def _check_silence(self, brokers: list[_Broker]) -> bool:
-        """Record a suspected gap for each broker silent too long in the night.
+        """Record a suspected gap for each broker silent too long while
+        another delivers.
 
-        A broker's silence counts from its latest commit by any consumer
-        instance, but not from before this consumer started or the current
-        night started. Each silent stretch is recorded once, ending when the
-        silence was detected: a stretch that already has a suspected gap
-        ending inside it is not recorded again. The check runs in one
-        transaction holding the housekeeping lock, and is skipped for the
-        cycle when another process holds it.
+        A broker's silence adds up only over checks at which another broker
+        is delivering (see ``_silent_brokers``), so the first broker to wake
+        does not make a later one a gap, and when every broker is quiet, as
+        when Rubin is not sending, nothing is recorded. Each silent stretch
+        is recorded once, ending when the silence was detected: a stretch
+        that already has a suspected gap ending inside it is not recorded
+        again. Gaps are written in one
+        transaction holding the housekeeping lock, skipped for the cycle when
+        another process holds it.
 
         Args:
             brokers: Every broker read.
@@ -593,23 +656,19 @@ class IntakeConsumer:
             runs again on the next cycle.
         """
         now = self._clock()
-        night = night_window(now, *self._night_hours)
-        if night is None or not brokers:
+        if not brokers:
             return True
+        names = [broker.adapter.name for broker in brokers]
         try:
+            silent = self._silent_brokers(
+                brokers, ConsumerLastCommit.latest(names), now
+            )
+            if not silent:
+                return True
             with transaction.atomic():
                 if not housekeeping_lock():
                     return True
-                latest = ConsumerLastCommit.latest(
-                    [broker.adapter.name for broker in brokers]
-                )
-                for broker in brokers:
-                    name = broker.adapter.name
-                    silent_since = max(
-                        latest.get(name, broker.started), broker.started, night[0]
-                    )
-                    if now - silent_since <= self._silence:
-                        continue
+                for name, silent_since in silent:
                     if StreamGap.objects.filter(
                         broker=name,
                         kind=StreamGap.Kind.SUSPECTED,
@@ -632,6 +691,58 @@ class IntakeConsumer:
             self._reset_connection()
             return False
         return True
+
+    def _silent_brokers(
+        self, brokers: list[_Broker], latest: dict[str, datetime], now: datetime
+    ) -> list[tuple[str, datetime]]:
+        """Find the brokers silent too long while another delivers.
+
+        Another broker is delivering at a check when it committed within
+        ``DELIVERING_WINDOW``. A broker's silence is the time between checks,
+        each capped at ``DELIVERING_WINDOW`` so one long wait (an outage or a
+        stalled batch) cannot count as an hour, summed over the checks at
+        which another broker was delivering, since
+        its own latest commit (not counting from before this consumer
+        started). Time when no broker delivers, as when Rubin pauses or the
+        night ends, adds nothing, and a lull in a sparse stream does not
+        restart the count. A new commit from the broker ends its stretch.
+
+        Args:
+            brokers: Every broker read.
+            latest: Each broker's latest commit across every instance.
+            now: The time of the check.
+
+        Returns:
+            Each broker silent for longer than the silence period, with the
+            first check of its stretch at which another was delivering.
+        """
+        silent: list[tuple[str, datetime]] = []
+        for broker in brokers:
+            name = broker.adapter.name
+            commit = max(latest.get(name, broker.started), broker.started)
+            others_delivering = any(
+                now - committed < DELIVERING_WINDOW
+                for other, committed in latest.items()
+                if other != name
+            )
+            stretch = self._silences.get(name)
+            if stretch is None or stretch.commit != commit:
+                self._silences[name] = _Silence(
+                    commit=commit,
+                    started=now if others_delivering else None,
+                    silent=timedelta(0),
+                    checked=now,
+                )
+                continue
+            if others_delivering:
+                if stretch.started is None:
+                    stretch.started = now
+                else:
+                    stretch.silent += min(now - stretch.checked, DELIVERING_WINDOW)
+            stretch.checked = now
+            if stretch.silent > self._silence:
+                silent.append((name, stretch.started))
+        return silent
 
     def _back_off(self) -> None:
         """Wait after a database error, longer each time up to a limit."""

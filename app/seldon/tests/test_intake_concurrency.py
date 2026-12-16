@@ -340,34 +340,45 @@ MIDNIGHT = datetime(2026, 11, 13, 0, 0, tzinfo=UTC)
 def silent_babamul_consumer(
     instance: str, on_poll: Callable[[FakeClock], None] | None = None
 ) -> IntakeConsumer:
-    """A consumer whose only broker, Babamul, delivers nothing.
+    """A consumer that hears nothing from Babamul while Fink keeps delivering.
 
-    It starts at midnight; its one poll moves its clock two hours on, past
-    the 60-minute silence period, and it stops after that poll's cycle.
+    It reads Babamul and Fink, whose partitions another instance
+    (``host-c-3``) holds: that instance commits a Fink batch at each moved
+    clock time, so Fink counts as delivering. The consumer starts at
+    midnight; its first poll moves its clock to 00:30, where it first sees
+    Fink delivering, and each later poll ten minutes on, so Babamul's
+    silence passes the 60-minute period at 01:40, its eighth and last
+    cycle. It sweeps only in its first cycle.
 
     Args:
         instance: The consumer's instance name.
-        on_poll: Also called on the poll, with the moved clock.
+        on_poll: Also called on each Babamul poll, with the moved clock.
 
     Returns:
         The consumer, not yet run.
     """
     clock = FakeClock(MIDNIGHT)
     consumer: IntakeConsumer
+    moves = iter([timedelta(minutes=30)] + [timedelta(minutes=10)] * 7)
 
     def tick() -> None:
-        clock.now += timedelta(hours=2)
+        clock.now += next(moves)
+        ConsumerLastCommit.record("fink", "host-c-3", clock.now)
         if on_poll is not None:
             on_poll(clock)
 
-    adapter = FakeAdapter(
-        FakeStream("babamul", []), on_poll=tick, on_exhausted=lambda: consumer.stop()
-    )
+    def stop_after_two() -> None:
+        if fink_adapter.polls >= 8:
+            consumer.stop()
+
+    babamul_adapter = FakeAdapter(FakeStream("babamul", []), on_poll=tick)
+    fink_adapter = FakeAdapter(FakeStream("fink", []), on_exhausted=stop_after_two)
     consumer = IntakeConsumer(
-        [adapter],
+        [babamul_adapter, fink_adapter],
         THRESHOLDS,
         intake(),
         poll_timeout=0.0,
+        sweep_interval=timedelta(days=1),
         clock=clock,
         instance=instance,
     )
@@ -378,10 +389,11 @@ class HousekeepingTests(TransactionTestCase):
     """The sweep and the silence check, with several consumers."""
 
     def test_only_the_lock_holder_sweeps_and_checks_silence(self) -> None:
-        """Consumers B and A both find Babamul silent for two hours of the
-        night. B takes the housekeeping lock for its sweep and holds it
-        while A runs a whole cycle: A neither sweeps nor records a gap. B
-        then finishes, checks silence and records the one gap."""
+        """Consumers B and A both find Babamul silent for 70 minutes while
+        Fink delivers. B takes the housekeeping lock for its sweep and holds
+        it while A runs both its cycles: A neither sweeps nor records a gap.
+        B then finishes, checks silence and records the one gap, from 00:30,
+        when it first saw Fink delivering."""
         sweeps: list[str] = []
         b_holding = threading.Event()
         a_done = threading.Event()
@@ -425,16 +437,15 @@ class HousekeepingTests(TransactionTestCase):
             (
                 "babamul",
                 StreamGap.Kind.SUSPECTED,
-                MIDNIGHT,
-                MIDNIGHT + timedelta(hours=2),
+                MIDNIGHT + timedelta(minutes=30),
+                MIDNIGHT + timedelta(minutes=100),
             ),
         )
 
     def test_holder_without_babamul_partitions_reads_another_commit(self) -> None:
         """This consumer holds none of Babamul's partitions and hears nothing
-        from it for two hours of the night, while another instance commits
-        a Babamul batch five minutes before the check. No Babamul gap is
-        recorded."""
+        from it while Fink delivers, but another instance commits a Babamul
+        batch five minutes before each check. No Babamul gap is recorded."""
 
         def other_commits(clock: FakeClock) -> None:
             ConsumerLastCommit.record(

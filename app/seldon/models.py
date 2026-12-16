@@ -710,6 +710,40 @@ class ConsumerLastCommit(models.Model):
         return {row["broker"]: row["latest"] for row in rows}
 
 
+class ConsumerHeartbeat(models.Model):
+    """When one consumer instance last reported that its loop is running.
+
+    A broker's last commit says when its alerts last arrived, not whether
+    the consumer is still reading: when Rubin sends nothing, every broker
+    goes quiet while the consumer is healthy. The heartbeat is written
+    at the start of a cycle, at most once a heartbeat interval, whether or
+    not anything arrived, so a stale one means the consumer itself has
+    stopped.
+
+    Attributes:
+        instance: The consumer instance: host name and process id.
+        beat_at: When it last recorded a heartbeat, on the consumer's clock.
+    """
+
+    instance = models.CharField(max_length=255, unique=True)
+    beat_at = models.DateTimeField()
+
+    @classmethod
+    def beat(cls, instance: str, beat_at: datetime) -> None:
+        """Set an instance's heartbeat time.
+
+        Args:
+            instance: The consumer instance.
+            beat_at: The time to record.
+        """
+        cls.objects.bulk_create(
+            [cls(instance=instance, beat_at=beat_at)],
+            update_conflicts=True,
+            unique_fields=["instance"],
+            update_fields=["beat_at"],
+        )
+
+
 class ComparisonRow(models.Model):
     """One later measurement compared with the forecast made before it.
 

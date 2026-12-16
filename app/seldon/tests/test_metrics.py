@@ -14,6 +14,7 @@ from prometheus_client.registry import CollectorRegistry
 
 from seldon.metrics import SeldonCollector
 from seldon.models import (
+    ConsumerHeartbeat,
     ConsumerLastCommit,
     Delivery,
     Detection,
@@ -257,6 +258,25 @@ class IntakeGaugeTests(TestCase):
             registry.get_sample_value(
                 "seldon_broker_last_delivery_age_seconds", {"broker": "babamul"}
             )
+        )
+
+    def test_consumer_heartbeat_age_takes_newest_instance(self) -> None:
+        """The consumer's heartbeat age is from its newest instance, so a
+        stopped replica's old row does not make a live consumer look
+        stalled."""
+        ConsumerHeartbeat.objects.create(
+            instance="a", beat_at=NOW - timedelta(minutes=50)
+        )
+        ConsumerHeartbeat.objects.create(
+            instance="b", beat_at=NOW - timedelta(seconds=90)
+        )
+        value = scrape().get_sample_value("seldon_consumer_heartbeat_age_seconds")
+        self.assertEqual(value, 90.0)
+
+    def test_no_consumer_heartbeat_has_no_series(self) -> None:
+        """Before any consumer has run there is no heartbeat age."""
+        self.assertIsNone(
+            scrape().get_sample_value("seldon_consumer_heartbeat_age_seconds")
         )
 
     @mock.patch.dict(

@@ -30,7 +30,9 @@ One broker's sending of one detection, with the light curve that alert carried a
 An alert that intake could not turn into a forecast request, such as one that could not be decoded or held a value the database refused. It is recorded with its broker and reason rather than dropped silently.
 
 ### Stream gap
-A period when a broker's stream could not be read. It is **confirmed** when the transport shows messages were lost, and **suspected** when downtime or silence may have lost them.
+A period when a broker's stream could not be read. It is **confirmed** when the transport shows messages were lost, and **suspected** when consumer downtime may have lost them, or when one broker stayed silent while another kept delivering.
+
+Silence counts toward a suspected gap only while another broker is delivering: when every broker is quiet at once, the observatory is not sending, and that is not a gap.
 
 ### Intake lag
 The time from a broker publishing an alert to the consumer committing the stored work for it, kept as counts per broker, night and lag bucket. The counts survive the deletion of the deliveries they describe.

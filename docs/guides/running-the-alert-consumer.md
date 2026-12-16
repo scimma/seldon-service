@@ -94,7 +94,8 @@ SELDON_BABAMUL_GROUP_ID = <Babamul username>-seldon-consumer
 **Intake timing** (`SELDON_INTAKE_*`):
 
 - **The silence period** (`SILENCE_MINUTES`, default 60) does two jobs:
-  - **Suspected gaps:** a broker that delivers nothing for longer than it during the Rubin night is recorded as a suspected gap. The night is `NIGHT_START_UTC_HOUR` (default 23) to `NIGHT_END_UTC_HOUR` (default 11), in UTC.
+  - **Suspected gaps:** a broker that delivers nothing for longer than it while another broker is still delivering is recorded as a suspected gap. Another broker counts as delivering when it committed in the last 10 minutes. The silence adds up only over the time when another broker is delivering, from the broker's own last commit. So the first broker to wake does not make a later one a gap, a pause when no broker delivers adds nothing, and a lull in a sparse stream does not restart the count. When every broker is quiet at once, Rubin is not sending, and nothing is recorded. Two consequences: with only one broker enabled, no suspected gap is ever recorded, and every broker failing together (a shared network or credential fault) looks like a quiet Rubin night. The `seldon_broker_last_commit_age_seconds` gauge still grows in both cases, so the alert rules are the backstop for them.
+  - The night hours `NIGHT_START_UTC_HOUR` (default 23) and `NIGHT_END_UTC_HOUR` (default 11) no longer affect gaps. They set the metrics sidecar's `seldon_night_window` gauge, which the unclaimed-detections alert reads.
   - **Replays:** a delivery received longer than this after its broker published it counts as a replay, and is left out of the latency figure.
 
 **Intake batching** (`SELDON_INTAKE_BATCH_SIZE`, default 100):
@@ -108,7 +109,8 @@ SELDON_BABAMUL_GROUP_ID = <Babamul username>-seldon-consumer
 - **What it does:** compose starts this many `consumer` replicas in the same consumer groups, and Kafka spreads each broker's partitions among them.
 - **Memory:** a consumer process loads no model. The forecasters do, at about 2 GB per process; see "Forecaster processes" below.
 - **CPU:** each replica has its own CPU limit equal to `SELDON_TORCH_THREADS`. Keep the two equal; see [docs/solutions/ml-runtime/seldon-cpu-viability.md](../solutions/ml-runtime/seldon-cpu-viability.md).
-- **Shared work:** replicas apply migrations one at a time under a Postgres advisory lock (`migrate_locked`). The pending sweep and the silence check run in only one process at a time, under another advisory lock.
+- **Shared work:** replicas apply migrations one at a time under a Postgres advisory lock (`migrate_locked`). The pending sweep and the writing of suspected gaps run in only one process at a time, under another advisory lock.
+- **Heartbeat:** each replica records a heartbeat in `ConsumerHeartbeat` about once a minute, once every broker's batches in a cycle have committed, whether or not alerts arrived. A batch that fails on every attempt stops that replica's heartbeat. The gauge reports the newest heartbeat across replicas, so with several replicas one stalled replica does not show; it does with one. The metrics sidecar reports the newest as `seldon_consumer_heartbeat_age_seconds`, so a stopped consumer can be told from a quiet night.
 - **How many:** one batched process is expected to take about 45 alerts a second. The intake target of 150 a second, with a margin, needs about four or five.
 
 **Stage timing** (`consume_alerts --timing-seconds`, default 300): the consumer logs the wall time spent in each intake stage (poll wait, decode, parse, database work, broker commit) at this interval and once at shutdown.
@@ -250,7 +252,7 @@ It also shows the object's qualifying event, and lists any detection that is sti
 There are two kinds of gap:
 
 - **Confirmed:** the broker's retention passed the consumer's last committed position, so alerts were lost.
-- **Suspected:** the broker was silent for longer than the silence period during the Rubin night.
+- **Suspected:** the broker was silent for longer than the silence period while another broker kept delivering.
 
 ### Intake skips
 
