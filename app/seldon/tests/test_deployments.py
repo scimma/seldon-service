@@ -14,6 +14,7 @@ from seldon_model_contract import (
     InputKind,
     OutputKind,
     TimeGrid,
+    ValidatedRange,
 )
 
 from seldon import deployments
@@ -105,6 +106,47 @@ class RegisterTests(TestCase):
             deployments.register(declaration(contract_version="2.0"), DIGEST)
         self.assertIn("2.0", str(caught.exception))
         self.assertFalse(ModelDeployment.objects.exists())
+
+    def test_newer_contract_minor_is_refused(self) -> None:
+        with self.assertRaises(DeploymentRefused) as caught:
+            deployments.register(declaration(contract_version="1.2"), DIGEST)
+        self.assertIn("1.2", str(caught.exception))
+        self.assertFalse(ModelDeployment.objects.exists())
+
+    def test_contract_1_0_package_registers_without_new_fields(self) -> None:
+        deployment = deployments.register(declaration(contract_version="1.0"), DIGEST)
+        self.assertEqual(deployment.contract_version, "1.0")
+        for head in deployment.declaration["heads"]:
+            self.assertFalse(
+                {"validated_range", "uncertainty_calibrated", "producible"} & set(head)
+            )
+
+    def test_contract_1_1_head_fields_are_kept(self) -> None:
+        source = declaration(contract_version="1.1")
+        flux, redshift = source.heads
+        source = Declaration(
+            source.package_name,
+            source.package_version,
+            "1.1",
+            source.accepted,
+            (
+                HeadDeclaration(
+                    flux.name,
+                    flux.output_kind,
+                    flux.inputs,
+                    validated_range=ValidatedRange(min_points=8, max_points=256),
+                    producible=frozenset({("lsst", "r"), ("lsst", "g")}),
+                ),
+                HeadDeclaration(
+                    redshift.name, redshift.output_kind, uncertainty_calibrated=False
+                ),
+            ),
+        )
+        deployments.register(source, DIGEST)
+        stored = deployments.stored_declaration(ModelDeployment.objects.get())
+        self.assertEqual(stored, source)
+        self.assertEqual(stored.head("flux_forecast").validated_range.max_points, 256)
+        self.assertIs(stored.head("redshift").uncertainty_calibrated, False)
 
     def test_retired_deployment_is_not_registered_again(self) -> None:
         deployment = deployments.register(declaration(), DIGEST)
