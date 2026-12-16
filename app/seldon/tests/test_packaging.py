@@ -29,9 +29,9 @@ PINNED_TORCH = "2.9.0+cpu"
 IMAGE_TARGET = os.environ.get("SELDON_IMAGE_TARGET")
 REFERENCE_DISTRIBUTION = "seldon-reference-model"
 REFERENCE = "seldon-reference"
-#: The release this tree builds, and the heads it declares. 2.0.1 repackages
-#: the 2.0.0 checkpoint unchanged, so its heads must stay the same.
-REFERENCE_VERSION = "2.0.1"
+#: The release this tree builds, and the heads it declares. 2.1.0 serves the
+#: 2.0.0 checkpoint unchanged under contract 1.1, so its heads stay the same.
+REFERENCE_VERSION = "2.1.0"
 REFERENCE_HEADS = {"flux_forecast", "classification", "basis_parameters"}
 
 
