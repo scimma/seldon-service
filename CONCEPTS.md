@@ -56,5 +56,11 @@ One product a model package can produce from an object, such as a flux forecast 
 ### Caveat
 A validity note the model package attaches to a product it returned, such as a forecast outside the release's validated range. The package decides caveats and refusals; the service stores and passes them on unchanged.
 
+### Validated range
+The span of input a **decoder head** was trained and checked on: its minimum and maximum number of points and its longest evaluation span. A package may declare it per head; a product computed from input outside it must carry the matching **caveat** or be refused.
+
+### Survey registry
+The contract's closed list of survey names and each survey's band spellings. Packages and the service name a filter only by a registered survey and band; a new entry comes only with a new contract minor version.
+
 ### Model deployment
 One model package release that the service runs, identified by package name, version, contract version and artifact digest. Several deployments can run at once on the same live alerts; each owes every owed detection at most one outcome per enabled head: a product, a refusal, or a service-side failure.
