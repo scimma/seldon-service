@@ -14,6 +14,9 @@ from seldon_model_contract import (
     InputKind,
     OutputKind,
     RefusalCode,
+    is_registered,
+    registered_bands,
+    registered_surveys,
 )
 
 SPEC = Path(__file__).resolve().parents[1] / "SPEC.md"
@@ -28,6 +31,12 @@ def section(number: int) -> str:
 
 def table_codes(text: str) -> set[str]:
     return set(re.findall(r"^\| `([a-z_]+)` \|", text, re.M))
+
+
+def registry_table(text: str) -> dict[str, set[str]]:
+    """Survey to band spellings, read from the section 13 table rows."""
+    rows = re.findall(r"^\| `([a-z0-9]+)` \| (.+?) \|$", text, re.M)
+    return {survey: set(re.findall(r"`([^`]+)`", bands)) for survey, bands in rows}
 
 
 class SpecMatchesTypesTests(unittest.TestCase):
@@ -46,6 +55,14 @@ class SpecMatchesTypesTests(unittest.TestCase):
 
     def test_input_kind_table_matches_types(self) -> None:
         self.assertEqual(table_codes(section(5)), {k.value for k in InputKind})
+
+    def test_registry_table_matches_registry(self) -> None:
+        table = registry_table(section(13))
+        self.assertEqual(set(table), set(registered_surveys(CONTRACT_VERSION)))
+        for survey, bands in table.items():
+            self.assertEqual(bands, set(registered_bands(survey, CONTRACT_VERSION)))
+            for band in bands:
+                self.assertTrue(is_registered(survey, band, CONTRACT_VERSION))
 
 
 if __name__ == "__main__":

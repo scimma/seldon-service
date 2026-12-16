@@ -5,11 +5,15 @@ service and its consumers can count and filter them across model versions
 without reading message text. A package decides which code applies; the
 contract only fixes what each code means.
 
-Adding a code is a minor contract version. A reader that meets a code it does
-not know keeps it as given rather than dropping it.
+Adding a code is a minor contract version, and each code records the version
+that introduced it, so a package is judged by the vocabulary of the version it
+declares. A reader that meets a code it does not know keeps it as given rather
+than dropping it.
 """
 
 from enum import Enum
+
+from seldon_model_contract.version import at_least
 
 
 class RefusalCode(str, Enum):
@@ -25,7 +29,14 @@ class RefusalCode(str, Enum):
     """Points are present but none can condition the model."""
 
     INCOMPATIBLE_CHECKPOINT = "incompatible_checkpoint"
-    """The package cannot serve this request with the model it carries."""
+    """The model the package carries cannot serve this request, for a reason
+    other than a requested input: an unknown head, or an object outside the
+    model's validated range that the package will not serve."""
+
+    UNSUPPORTED_REQUEST = "unsupported_request"
+    """A requested input is one the package cannot serve, such as a band
+    outside the head's producible pairs or times past its validated span.
+    Added in contract 1.1."""
 
 
 class CaveatCode(str, Enum):
@@ -48,9 +59,28 @@ class CaveatCode(str, Enum):
     left out. Detail: ``pairs``, a list of ``[survey, band]`` pairs, and
     ``n_points``."""
 
+    TRUNCATED_LIGHT_CURVE = "truncated_light_curve"
+    """The product was computed from fewer points than the object has,
+    because it had more than the head's validated maximum. Detail:
+    ``n_observations`` and ``max_points``. Added in contract 1.1."""
 
-_REFUSAL_VALUES = frozenset(c.value for c in RefusalCode)
-_CAVEAT_VALUES = frozenset(c.value for c in CaveatCode)
+
+_ADDED_IN_1_1 = frozenset(
+    {
+        RefusalCode.UNSUPPORTED_REQUEST.value,
+        CaveatCode.TRUNCATED_LIGHT_CURVE.value,
+    }
+)
+
+_REFUSAL_INTRODUCED = {
+    c.value: "1.1" if c.value in _ADDED_IN_1_1 else "1.0" for c in RefusalCode
+}
+_CAVEAT_INTRODUCED = {
+    c.value: "1.1" if c.value in _ADDED_IN_1_1 else "1.0" for c in CaveatCode
+}
+
+_REFUSAL_VALUES = frozenset(_REFUSAL_INTRODUCED)
+_CAVEAT_VALUES = frozenset(_CAVEAT_INTRODUCED)
 
 
 def is_known_refusal(code: str) -> bool:
@@ -75,3 +105,31 @@ def is_known_caveat(code: str) -> bool:
         ``True`` when the code is a ``CaveatCode`` value.
     """
     return code in _CAVEAT_VALUES
+
+
+def refusal_known_at(code: str, version: str) -> bool:
+    """Whether ``code`` is a refusal code in contract ``version``.
+
+    Args:
+        code: A refusal code as a string.
+        version: The contract version a package declares.
+
+    Returns:
+        ``True`` when the code was introduced in ``version`` or earlier.
+    """
+    introduced = _REFUSAL_INTRODUCED.get(code)
+    return introduced is not None and at_least(version, introduced)
+
+
+def caveat_known_at(code: str, version: str) -> bool:
+    """Whether ``code`` is a caveat code in contract ``version``.
+
+    Args:
+        code: A caveat code as a string.
+        version: The contract version a package declares.
+
+    Returns:
+        ``True`` when the code was introduced in ``version`` or earlier.
+    """
+    introduced = _CAVEAT_INTRODUCED.get(code)
+    return introduced is not None and at_least(version, introduced)
