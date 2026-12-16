@@ -41,6 +41,7 @@ from seldon.infrastructure.brokers.parsers import parse_alert
 from seldon.management.commands.consume_alerts import IntakeConsumer
 from seldon.models import Delivery as StoredDelivery
 from seldon.models import (
+    ConsumerHeartbeat,
     ConsumerLastCommit,
     Detection,
     IntakeLagCount,
@@ -1031,57 +1032,399 @@ class IntakeConsumerTests(TestCase):
         )
         consumer.run()
 
-    def test_night_silence_records_one_suspected_gap(self) -> None:
-        """Fink delivers nothing from 23:30 UTC. Silence passes the 60-minute
-        period at 00:40, the first poll after 00:30; one suspected gap is
-        recorded from the consumer's start to then, and no second one for
-        the rest of the same silent stretch."""
-        start = datetime(2026, 11, 12, 23, 30, tzinfo=UTC)
+    def scheduled_run(
+        self,
+        start: datetime,
+        end: datetime,
+        delivering: dict[str, list[tuple[datetime, datetime]]],
+        moves: list[timedelta] | None = None,
+    ) -> None:
+        """Run a consumer over brokers that another instance commits on a schedule.
 
+        This consumer's own streams are empty: another consumer instance
+        holds the partitions, as when several share a broker, and its commits
+        are what the silence check reads. Every broker last committed a day
+        before ``start``. The clock moves ten minutes on each cycle, and a
+        broker delivering at the new time gets a commit then, before the
+        cycle's silence check.
+
+        Args:
+            start: When the consumer starts.
+            end: The clock time after which it stops.
+            delivering: Each broker read, with the spans in which it delivers.
+            moves: How far the clock moves on each cycle, in order; ten
+                minutes each when omitted.
+        """
+        clock = FakeClock(start)
+        consumer: IntakeConsumer
+        for broker in delivering:
+            ConsumerLastCommit.record(broker, "host-b-1", start - timedelta(days=1))
+
+        steps = iter(moves) if moves is not None else None
+
+        def tick() -> None:
+            clock.now += timedelta(minutes=10) if steps is None else next(steps)
+            for broker, spans in delivering.items():
+                if any(begin <= clock.now <= until for begin, until in spans):
+                    ConsumerLastCommit.record(broker, "host-b-1", clock.now)
+            if clock.now >= end:
+                consumer.stop()
+
+        adapters = [FakeAdapter(FakeStream(broker, [])) for broker in delivering]
+        adapters[-1].on_exhausted = tick
+        consumer = IntakeConsumer(
+            adapters, THRESHOLDS, intake(), poll_timeout=0.0, clock=clock
+        )
+        consumer.run()
+
+    def test_silence_while_no_broker_delivers_records_no_gap(self) -> None:
+        """Neither Fink nor Babamul delivers all night, as when Rubin is not
+        sending: every broker quiet at once is not a broker's gap, so none
+        is recorded."""
+        self.scheduled_run(
+            datetime(2026, 11, 12, 23, 0, tzinfo=UTC),
+            datetime(2026, 11, 13, 11, 0, tzinfo=UTC),
+            {"fink": [], "babamul": []},
+        )
+
+        self.assertFalse(StreamGap.objects.exists())
+
+    def test_broker_silent_while_another_delivers_records_one_gap(self) -> None:
+        """Babamul delivers from 07:00 to 09:00 UTC and Fink never does. Fink's
+        silence counts from 07:00, when Babamul began, not from the
+        consumer's 06:00 start: one suspected gap is recorded from 07:00 to
+        08:10, the first check more than 60 minutes later, and no second
+        one for the rest of the stretch."""
         with self.assertLogs("seldon", level="WARNING"):
-            self.silent_run(start, polls=24, step=timedelta(minutes=10))
+            self.scheduled_run(
+                datetime(2026, 11, 13, 6, 0, tzinfo=UTC),
+                datetime(2026, 11, 13, 10, 0, tzinfo=UTC),
+                {
+                    "fink": [],
+                    "babamul": [
+                        (
+                            datetime(2026, 11, 13, 7, 0, tzinfo=UTC),
+                            datetime(2026, 11, 13, 9, 0, tzinfo=UTC),
+                        )
+                    ],
+                },
+            )
 
         gap = StreamGap.objects.get()
         self.assertEqual(
             (gap.broker, gap.started_at, gap.ended_at, gap.kind),
             (
                 "fink",
-                start,
-                datetime(2026, 11, 13, 0, 40, tzinfo=UTC),
+                datetime(2026, 11, 13, 7, 0, tzinfo=UTC),
+                datetime(2026, 11, 13, 8, 10, tzinfo=UTC),
                 StreamGap.Kind.SUSPECTED,
             ),
         )
 
-    def test_daytime_silence_records_no_gap(self) -> None:
-        """Fink delivers nothing from 12:00 to 22:00 UTC, outside the Rubin
-        night: no gap is recorded."""
-        self.silent_run(
-            datetime(2026, 11, 13, 12, 0, tzinfo=UTC),
-            polls=60,
-            step=timedelta(minutes=10),
+    def test_broker_starting_after_another_records_no_gap(self) -> None:
+        """Babamul starts delivering at 07:00 UTC and Fink at 07:40, inside
+        the 60-minute period: the first broker to wake does not make the
+        later one a gap, although Fink had been quiet since the consumer
+        started at 06:00."""
+        self.scheduled_run(
+            datetime(2026, 11, 13, 6, 0, tzinfo=UTC),
+            datetime(2026, 11, 13, 10, 0, tzinfo=UTC),
+            {
+                "fink": [
+                    (
+                        datetime(2026, 11, 13, 7, 40, tzinfo=UTC),
+                        datetime(2026, 11, 13, 9, 0, tzinfo=UTC),
+                    )
+                ],
+                "babamul": [
+                    (
+                        datetime(2026, 11, 13, 7, 0, tzinfo=UTC),
+                        datetime(2026, 11, 13, 9, 0, tzinfo=UTC),
+                    )
+                ],
+            },
         )
 
         self.assertFalse(StreamGap.objects.exists())
 
-    def test_silence_counts_from_the_start_of_the_night(self) -> None:
-        """Fink delivers nothing from 21:00 UTC. The day's silence does not
-        count: the gap starts at 23:00, when the night does, and is recorded
-        at 00:10, the first poll more than 60 minutes after it."""
+    def test_broker_quiet_after_the_others_stop_records_no_gap(self) -> None:
+        """Fink stops at 07:50 UTC and Babamul at 08:30, when Rubin's night
+        ends. Fink is quiet for more than 60 minutes by 09:00, but no other
+        broker is still delivering then, so no gap is recorded."""
+        self.scheduled_run(
+            datetime(2026, 11, 13, 6, 50, tzinfo=UTC),
+            datetime(2026, 11, 13, 11, 0, tzinfo=UTC),
+            {
+                "fink": [
+                    (
+                        datetime(2026, 11, 13, 7, 0, tzinfo=UTC),
+                        datetime(2026, 11, 13, 7, 50, tzinfo=UTC),
+                    )
+                ],
+                "babamul": [
+                    (
+                        datetime(2026, 11, 13, 7, 0, tzinfo=UTC),
+                        datetime(2026, 11, 13, 8, 30, tzinfo=UTC),
+                    )
+                ],
+            },
+        )
+
+        self.assertFalse(StreamGap.objects.exists())
+
+    def test_sparse_deliveries_keep_a_dead_brokers_silence_running(self) -> None:
+        """Fink delivers every 20 minutes from 07:00 to 10:00 UTC and is quiet
+        in between for longer than the 10-minute delivering window; Babamul
+        never delivers. Babamul's silence counts at each check where Fink has
+        just delivered and is not restarted by Fink's lulls: it passes 60
+        minutes at 09:20, and one gap is recorded from 07:00 to then."""
+        fink_commits = [
+            (datetime(2026, 11, 13, 7, 0, tzinfo=UTC) + timedelta(minutes=20 * n),) * 2
+            for n in range(10)
+        ]
         with self.assertLogs("seldon", level="WARNING"):
-            self.silent_run(
-                datetime(2026, 11, 12, 21, 0, tzinfo=UTC),
-                polls=24,
-                step=timedelta(minutes=10),
+            self.scheduled_run(
+                datetime(2026, 11, 13, 6, 0, tzinfo=UTC),
+                datetime(2026, 11, 13, 10, 30, tzinfo=UTC),
+                {"babamul": [], "fink": fink_commits},
             )
 
         gap = StreamGap.objects.get()
         self.assertEqual(
-            (gap.started_at, gap.ended_at),
+            (gap.broker, gap.started_at, gap.ended_at),
             (
-                datetime(2026, 11, 12, 23, 0, tzinfo=UTC),
-                datetime(2026, 11, 13, 0, 10, tzinfo=UTC),
+                "babamul",
+                datetime(2026, 11, 13, 7, 0, tzinfo=UTC),
+                datetime(2026, 11, 13, 9, 20, tzinfo=UTC),
             ),
         )
+
+    def test_lulls_longer_than_the_silence_period_do_not_restart_it(self) -> None:
+        """Fink delivers in 20-minute bursts with 70-minute lulls between,
+        longer than the 60-minute silence period, as Rubin's roughly hourly
+        visits do; Babamul never delivers. Babamul's silence keeps adding up
+        across the bursts: one gap is recorded from 07:00, when Fink first
+        delivered, to 10:10, the check at which it passes 60 minutes."""
+        bursts = [
+            (
+                datetime(2026, 11, 13, 7, 0, tzinfo=UTC),
+                datetime(2026, 11, 13, 7, 20, tzinfo=UTC),
+            ),
+            (
+                datetime(2026, 11, 13, 8, 30, tzinfo=UTC),
+                datetime(2026, 11, 13, 8, 50, tzinfo=UTC),
+            ),
+            (
+                datetime(2026, 11, 13, 10, 0, tzinfo=UTC),
+                datetime(2026, 11, 13, 10, 20, tzinfo=UTC),
+            ),
+        ]
+        with self.assertLogs("seldon", level="WARNING"):
+            self.scheduled_run(
+                datetime(2026, 11, 13, 6, 0, tzinfo=UTC),
+                datetime(2026, 11, 13, 10, 30, tzinfo=UTC),
+                {"babamul": [], "fink": bursts},
+            )
+
+        gap = StreamGap.objects.get()
+        self.assertEqual(
+            (gap.broker, gap.started_at, gap.ended_at),
+            (
+                "babamul",
+                datetime(2026, 11, 13, 7, 0, tzinfo=UTC),
+                datetime(2026, 11, 13, 10, 10, tzinfo=UTC),
+            ),
+        )
+
+    def test_late_broker_after_a_pause_records_no_gap(self) -> None:
+        """Both brokers deliver from 07:00 to 07:30 UTC, then Rubin pauses
+        for 50 minutes. Babamul resumes at 08:20 and Fink at 08:50. Fink's
+        last commit is 80 minutes old by then, but the pause, when no broker
+        delivered, does not count as Fink's silence: no gap is recorded."""
+        self.scheduled_run(
+            datetime(2026, 11, 13, 6, 0, tzinfo=UTC),
+            datetime(2026, 11, 13, 10, 0, tzinfo=UTC),
+            {
+                "fink": [
+                    (
+                        datetime(2026, 11, 13, 7, 0, tzinfo=UTC),
+                        datetime(2026, 11, 13, 7, 30, tzinfo=UTC),
+                    ),
+                    (
+                        datetime(2026, 11, 13, 8, 50, tzinfo=UTC),
+                        datetime(2026, 11, 13, 10, 0, tzinfo=UTC),
+                    ),
+                ],
+                "babamul": [
+                    (
+                        datetime(2026, 11, 13, 7, 0, tzinfo=UTC),
+                        datetime(2026, 11, 13, 7, 30, tzinfo=UTC),
+                    ),
+                    (
+                        datetime(2026, 11, 13, 8, 20, tzinfo=UTC),
+                        datetime(2026, 11, 13, 10, 0, tzinfo=UTC),
+                    ),
+                ],
+            },
+        )
+
+        self.assertFalse(StreamGap.objects.exists())
+
+    def test_a_long_wait_between_checks_adds_at_most_the_window(self) -> None:
+        """Babamul delivers at 07:00 UTC, then the consumer makes no check for
+        two hours (a database outage or a stalled batch) and Babamul commits
+        its backlog at 09:00. Fink never delivers. The two hours between
+        checks add at most the 10-minute delivering window to Fink's
+        silence, so no gap is recorded."""
+        self.scheduled_run(
+            datetime(2026, 11, 13, 6, 50, tzinfo=UTC),
+            datetime(2026, 11, 13, 9, 10, tzinfo=UTC),
+            {
+                "fink": [],
+                "babamul": [
+                    (
+                        datetime(2026, 11, 13, 7, 0, tzinfo=UTC),
+                        datetime(2026, 11, 13, 7, 0, tzinfo=UTC),
+                    ),
+                    (
+                        datetime(2026, 11, 13, 9, 0, tzinfo=UTC),
+                        datetime(2026, 11, 13, 9, 10, tzinfo=UTC),
+                    ),
+                ],
+            },
+            moves=[
+                timedelta(minutes=10),
+                timedelta(hours=2),
+                timedelta(minutes=10),
+            ],
+        )
+
+        self.assertFalse(StreamGap.objects.exists())
+
+    def test_late_broker_on_a_second_night_records_no_gap(self) -> None:
+        """Both brokers deliver on the first night, then nothing all day. On
+        the second night Babamul starts at 23:00 UTC and Fink at 23:40,
+        inside the 60-minute period: the quiet day does not count as Fink's
+        silence, so the late Fink is not a gap."""
+        self.scheduled_run(
+            datetime(2026, 11, 13, 6, 0, tzinfo=UTC),
+            datetime(2026, 11, 14, 1, 0, tzinfo=UTC),
+            {
+                "fink": [
+                    (
+                        datetime(2026, 11, 13, 7, 0, tzinfo=UTC),
+                        datetime(2026, 11, 13, 8, 0, tzinfo=UTC),
+                    ),
+                    (
+                        datetime(2026, 11, 13, 23, 40, tzinfo=UTC),
+                        datetime(2026, 11, 14, 1, 0, tzinfo=UTC),
+                    ),
+                ],
+                "babamul": [
+                    (
+                        datetime(2026, 11, 13, 7, 0, tzinfo=UTC),
+                        datetime(2026, 11, 13, 8, 0, tzinfo=UTC),
+                    ),
+                    (
+                        datetime(2026, 11, 13, 23, 0, tzinfo=UTC),
+                        datetime(2026, 11, 14, 1, 0, tzinfo=UTC),
+                    ),
+                ],
+            },
+        )
+
+        self.assertFalse(StreamGap.objects.exists())
+
+    def idle_run(self, start: datetime, polls: int, step: timedelta) -> None:
+        """Run a consumer named ``host-a-1`` whose only broker sends nothing.
+
+        Args:
+            start: When the consumer starts.
+            polls: How many polls to make before stopping.
+            step: How far the clock moves on each poll.
+        """
+        clock = FakeClock(start)
+        consumer: IntakeConsumer
+
+        def tick() -> None:
+            clock.now += step
+            if adapter.polls >= polls:
+                consumer.stop()
+
+        adapter = FakeAdapter(FakeStream("fink", []), on_exhausted=tick)
+        consumer = IntakeConsumer(
+            [adapter],
+            THRESHOLDS,
+            intake(),
+            poll_timeout=0.0,
+            clock=clock,
+            instance="host-a-1",
+        )
+        consumer.run()
+
+    def test_idle_consumer_keeps_its_heartbeat_current(self) -> None:
+        """With nothing to read, the consumer still records a heartbeat at
+        the end of each completed cycle once its minute has passed: three
+        cycles, each moving the clock ten minutes, leave the third cycle's
+        end, 12:30."""
+        start = datetime(2026, 11, 13, 12, 0, tzinfo=UTC)
+
+        self.idle_run(start, polls=3, step=timedelta(minutes=10))
+
+        self.assertEqual(
+            ConsumerHeartbeat.objects.get(instance="host-a-1").beat_at,
+            start + timedelta(minutes=30),
+        )
+
+    def test_heartbeat_waits_for_its_interval(self) -> None:
+        """Cycles ten seconds apart write the heartbeat once a minute, not
+        every cycle: after three, it still holds the first cycle's end,
+        12:00:10."""
+        start = datetime(2026, 11, 13, 12, 0, tzinfo=UTC)
+
+        self.idle_run(start, polls=3, step=timedelta(seconds=10))
+
+        self.assertEqual(
+            ConsumerHeartbeat.objects.get(instance="host-a-1").beat_at,
+            start + timedelta(seconds=10),
+        )
+
+    def test_heartbeat_ages_while_every_batch_fails(self) -> None:
+        """A Lasair alert whose batch fails on every attempt stalls intake:
+        each cycle backs off without acknowledging it. The consumer never
+        records a heartbeat, so its age shows the stall instead of a
+        consumer that looks alive."""
+        clock = FakeClock(datetime(2026, 11, 13, 12, 0, tzinfo=UTC))
+        sleeps: list[float] = []
+        consumer: IntakeConsumer
+
+        def sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            clock.now += timedelta(minutes=2)
+            if len(sleeps) >= 5:
+                consumer.stop()
+
+        adapter = FakeAdapter(FakeStream("lasair", lasair.ALERTS[:1]))
+        consumer = IntakeConsumer(
+            [adapter],
+            THRESHOLDS,
+            intake(),
+            poll_timeout=0.0,
+            clock=clock,
+            sleep=sleep,
+            instance="host-a-1",
+        )
+        with (
+            mock.patch(
+                "seldon.management.commands.consume_alerts.process_batch",
+                return_value=mock.Mock(acknowledge=False),
+            ),
+            self.assertLogs("seldon", level="WARNING"),
+        ):
+            consumer.run()
+
+        self.assertEqual(adapter.acked, [])
+        self.assertFalse(ConsumerHeartbeat.objects.exists())
 
     def test_broker_never_committed_gets_a_baseline_at_start(self) -> None:
         """No consumer has ever committed from Fink. Starting the consumer

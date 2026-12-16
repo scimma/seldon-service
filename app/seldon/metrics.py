@@ -6,12 +6,17 @@ Prometheus scrapes. Each one answers a question an alert rule asks:
 
 - Has a broker gone quiet? Seconds since each broker's latest consumer
   commit, or, before its first, since a consumer started reading it (the
-  consumer records that baseline). It keeps growing whether the broker
-  stopped sending or the consumer stopped running, which a stream-gap record
-  cannot show: the consumer writes one only when it notices silence, and
-  nothing at all once it has died.
+  consumer records that baseline). It grows whenever a broker sends nothing,
+  including when Rubin is not sending at all, so the alert compares it
+  across brokers: one broker quiet while another still delivers.
+- Is the consumer running? Seconds since the newest consumer heartbeat. The
+  consumer writes it about once a minute whether or not alerts arrive, so
+  it tells a stopped consumer from a quiet night, which neither the broker
+  ages nor a stream-gap record can: the consumer writes a gap only when it
+  notices silence, and nothing at all once it has died.
 - Is it night? Whether now falls in the configured Rubin observing window,
-  so a quiet broker is alarming only when alerts are expected.
+  so an owed detection left unclaimed is alarming only when alerts are
+  expected.
 - Is forecasting keeping up? The age of the oldest due outcome per live
   deployment and enabled head, and the age of the oldest recently owed
   detection that no live deployment has claimed at all (a deployment retired
@@ -38,6 +43,7 @@ from seldon.config.intake import get_intake_settings
 from seldon.deployments import revision_in_effect
 from seldon.management.commands.consume_alerts import night_window
 from seldon.models import (
+    ConsumerHeartbeat,
     ConsumerLastCommit,
     Delivery,
     Detection,
@@ -125,6 +131,15 @@ class SeldonCollector(Collector):
                 )
             },
         )
+        consumer = GaugeMetricFamily(
+            "seldon_consumer_heartbeat_age_seconds",
+            "Seconds since the newest heartbeat from any consumer instance.",
+        )
+        beat = ConsumerHeartbeat.objects.aggregate(latest=Max("beat_at"))["latest"]
+        if beat is not None:
+            consumer.add_metric([], (now - beat).total_seconds())
+        yield consumer
+
         # Every broker the service knows, plus any a commit names: listing
         # them lets each lookup use the (broker, received_at) index.
         brokers = set(BROKER_NAMES) | set(
