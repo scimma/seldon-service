@@ -24,14 +24,19 @@ from seldon_model_contract.heads import (
     InputKind,
     TimeGrid,
 )
-from seldon_model_contract.packets import Packet
+from seldon_model_contract.packets import Packet, Point
 from seldon_model_contract.registry import (
     is_registered,
     registered_bands,
     registered_surveys,
 )
 from seldon_model_contract.results import ObjectResult, Outcome, Product, Refusal
-from seldon_model_contract.version import CONTRACT_VERSION, at_least, is_supported
+from seldon_model_contract.version import (
+    CONTRACT_1_1,
+    CONTRACT_VERSION,
+    at_least,
+    is_supported,
+)
 from seldon_model_contract.vocabulary import (
     CaveatCode,
     RefusalCode,
@@ -45,7 +50,6 @@ REL_TOL = 1e-4
 ABS_TOL = 1e-4
 SAMPLE_FILES = ("rubin.json", "ztf.json", "roman.json", "mixed.json")
 FALLBACK_UNACCEPTED = ("conformance-kit", "unknown")
-FIRST_WITH_REGISTRY = "1.1"
 DATA_REFUSALS = frozenset(
     {
         RefusalCode.UNKNOWN_BAND.value,
@@ -180,6 +184,20 @@ def _with_inputs(
     return changed
 
 
+def accepted_points(declaration: Declaration, packet: Packet) -> list[Point]:
+    """Return the packet's points in pairs the declaration accepts, in order."""
+    return [p for p in packet.points if (p.survey, p.band) in declaration.accepted]
+
+
+def _refused_for_the_data(code: str | None, earned: Outcome) -> bool:
+    """Whether ``code`` is the data refusal the object earns on its own.
+
+    A problem with the object's own data takes precedence over a problem with
+    the request, so repeating the default request's data refusal is correct.
+    """
+    return code in DATA_REFUSALS and isinstance(earned, Refusal) and earned.code == code
+
+
 def range_problem(
     declaration: Declaration,
     head: HeadDeclaration,
@@ -210,7 +228,7 @@ def range_problem(
         return None
     where = f"{packet.object_id}/{head.name}"
     caveats = {c.code: c for c in outcome.caveats}
-    points = [p for p in packet.points if (p.survey, p.band) in declaration.accepted]
+    points = accepted_points(declaration, packet)
     n = len(points)
     if bounds.min_points is not None and n < bounds.min_points:
         if CaveatCode.SPARSE_LIGHT_CURVE.value not in caveats:
@@ -302,7 +320,7 @@ class Run:
     @property
     def has_registry(self) -> bool:
         """Whether the declared version includes the 1.1 additions."""
-        return at_least(self.version, FIRST_WITH_REGISTRY)
+        return at_least(self.version, CONTRACT_1_1)
 
     def predict(
         self,
@@ -355,7 +373,7 @@ class Run:
         if not declaration.heads:
             self.report.add("declaration", False, "the package declares no heads")
             return False
-        if not at_least(declaration.contract_version, FIRST_WITH_REGISTRY):
+        if not at_least(declaration.contract_version, CONTRACT_1_1):
             for head in declaration.heads:
                 newer = head.fields_added_in_1_1()
                 if newer:
@@ -363,7 +381,7 @@ class Run:
                         "declaration",
                         False,
                         f"head {head.name!r} sets {', '.join(newer)}, added in "
-                        f"contract {FIRST_WITH_REGISTRY}, but the package declares "
+                        f"contract {CONTRACT_1_1}, but the package declares "
                         f"{declaration.contract_version}",
                     )
                     return False
@@ -426,11 +444,7 @@ class Run:
         assert self.declaration is not None
         best = None
         for packet in samples:
-            kept = tuple(
-                p
-                for p in packet.points
-                if (p.survey, p.band) in self.declaration.accepted
-            )
+            kept = tuple(accepted_points(self.declaration, packet))
             if kept and (best is None or len(kept) > len(best.points)):
                 best = replace(
                     packet, object_id=f"{packet.object_id}-accepted", points=kept
@@ -563,7 +577,7 @@ class Run:
             base = self._accepted_base(samples)
             if base is None:
                 return "no sample has points in an accepted pair"
-            default = self.predict([base])[0]
+            default: ObjectResult | None = None
             for head in heads:
                 pair = self._unproducible_pair(head)
                 if pair is None:
@@ -579,16 +593,11 @@ class Run:
                 code = outcome.code if isinstance(outcome, Refusal) else None
                 if code == RefusalCode.UNSUPPORTED_REQUEST.value:
                     continue
-                # A problem with the object's own data takes precedence over a
-                # problem with the request, so the same data refusal the
-                # default request gets is also correct here.
-                earned = default.outcomes[head.name]
-                if (
-                    code in DATA_REFUSALS
-                    and isinstance(earned, Refusal)
-                    and earned.code == code
-                ):
-                    continue
+                if code in DATA_REFUSALS:
+                    if default is None:
+                        default = self.predict([base])[0]
+                    if _refused_for_the_data(code, default.outcomes[head.name]):
+                        continue
                 got = f"refusal {code}" if code else "a product"
                 return f"head {head.name!r}: a request for unproducible {pair[0]} {pair[1]} got {got}, expected unsupported_request"
             return None
@@ -608,23 +617,36 @@ class Run:
             base = self._accepted_base(samples)
             if base is None:
                 return "no sample has points in an accepted pair"
-            packets = list(samples)
-            for head in heads:
-                bounds = head.validated_range
-                assert bounds is not None
-                for n in (bounds.min_points, bounds.max_points):
-                    if n is None:
-                        continue
-                    for size in (n - 1, n, n + 1):
-                        if size > 0:
-                            packets.append(_resized(base, size, f"{head.name}-n{size}"))
-            problem = self._range_problems(packets)
+            # Every head is checked on every packet, so each bound size needs
+            # one packet however many heads declare it.
+            sizes = sorted(
+                {
+                    size
+                    for head in heads
+                    for n in (
+                        head.validated_range.min_points,
+                        head.validated_range.max_points,
+                    )
+                    if n is not None
+                    for size in (n - 1, n, n + 1)
+                    if size > 0
+                }
+            )
+            packets = list(samples) + [
+                _resized(base, size, f"range-n{size}") for size in sizes
+            ]
+            problem, _ = self._range_problems(packets)
             if problem:
                 return problem
+            over_maximum_done: set[int] = set()
             for head in heads:
-                problem = self._over_maximum_problem(head, base) or self._span_problem(
-                    head, base
-                )
+                maximum = head.validated_range.max_points
+                if maximum is not None and maximum not in over_maximum_done:
+                    over_maximum_done.add(maximum)
+                    problem = self._over_maximum_problem(maximum, base)
+                    if problem:
+                        return problem
+                problem = self._span_problem(head, base)
                 if problem:
                     return problem
             return None
@@ -635,7 +657,12 @@ class Run:
         self,
         packets: Sequence[Packet],
         requests: Sequence[HeadRequest] | None = None,
-    ) -> str | None:
+    ) -> tuple[str | None, list[ObjectResult]]:
+        """Predict ``packets`` and check every head's outcome against its range.
+
+        Returns:
+            The first range problem, or ``None``, and the results.
+        """
         assert self.declaration is not None
         if requests is None:
             requests = requests_for(self.declaration, packets)
@@ -651,15 +678,17 @@ class Run:
                     result.outcomes[head.name],
                 )
                 if problem:
-                    return problem
-        return None
+                    return problem, results
+        return None, results
 
-    def _over_maximum_problem(self, head: HeadDeclaration, base: Packet) -> str | None:
-        """An over-long curve with non-detections and foreign points, in two orders."""
-        bounds = head.validated_range
-        if bounds is None or bounds.max_points is None:
-            return None
-        long = _resized(base, bounds.max_points + 20, f"{head.name}-over-max")
+    def _over_maximum_problem(self, maximum: int, base: Packet) -> str | None:
+        """An over-long curve with non-detections and foreign points, in two orders.
+
+        Every head that declares ``maximum`` must give the same result for
+        both orders.
+        """
+        assert self.declaration is not None
+        long = _resized(base, maximum + 20, f"over-max-{maximum}")
         survey, band = self._unaccepted_pair()
         points = tuple(
             replace(p, detected=False) if i % 5 == 0 else p
@@ -669,12 +698,17 @@ class Run:
         backward = replace(
             long, object_id=f"{long.object_id}-reversed", points=points[::-1]
         )
-        problem = self._range_problems([forward, backward])
+        problem, (a, b) = self._range_problems([forward, backward])
         if problem:
             return problem
-        a, b = self.predict([forward, backward])
-        if not outcomes_agree(a.outcomes[head.name], b.outcomes[head.name]):
-            return f"head {head.name!r}: an over-long curve gives a different result when its points arrive in reverse order"
+        for head in self.declaration.heads:
+            if (
+                head.validated_range is None
+                or head.validated_range.max_points != maximum
+            ):
+                continue
+            if not outcomes_agree(a.outcomes[head.name], b.outcomes[head.name]):
+                return f"head {head.name!r}: an over-long curve gives a different result when its points arrive in reverse order"
         return None
 
     def _span_problem(self, head: HeadDeclaration, base: Packet) -> str | None:
@@ -688,11 +722,7 @@ class Run:
             return None
         assert self.declaration is not None
         packet = replace(base, object_id=f"{head.name}-past-span")
-        accepted = [
-            p.time
-            for p in packet.points
-            if (p.survey, p.band) in self.declaration.accepted
-        ]
+        accepted = [p.time for p in accepted_points(self.declaration, packet)]
         requests = requests_for(self.declaration, [packet])
         default = next(r for r in requests if r.head == head.name)
         times = tuple(default.for_object(packet.object_id)[InputKind.TIMES]) + (
@@ -701,7 +731,8 @@ class Run:
         requests = _with_inputs(
             requests, head.name, packet.object_id, InputKind.TIMES, times
         )
-        return self._range_problems([packet], requests)
+        problem, _ = self._range_problems([packet], requests)
+        return problem
 
     def check_batch_independence(self, samples: Sequence[Packet]) -> None:
         """An object's results do not depend on its batch or batch size."""

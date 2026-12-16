@@ -11,6 +11,13 @@ from dataclasses import dataclass
 
 CONTRACT_VERSION = "1.1"
 
+CONTRACT_1_0 = "1.0"
+"""The first contract version: the codes every version knows."""
+
+CONTRACT_1_1 = "1.1"
+"""The version that added the survey registry, ``unsupported_request``,
+``truncated_light_curve``, and the optional head fields."""
+
 
 @dataclass(frozen=True, order=True)
 class ContractVersion:
@@ -78,6 +85,4 @@ def is_supported(package_version: str, service_version: str = CONTRACT_VERSION) 
     Raises:
         ValueError: When either version cannot be parsed.
     """
-    package = ContractVersion.parse(package_version)
-    service = ContractVersion.parse(service_version)
-    return package.major == service.major and package.minor <= service.minor
+    return at_least(service_version, package_version)

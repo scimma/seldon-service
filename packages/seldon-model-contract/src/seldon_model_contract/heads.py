@@ -180,10 +180,23 @@ class ValidatedRange:
     max_eval_span_days: float | None = None
 
     def __post_init__(self) -> None:
-        where = "validated_range"
-        if self.min_points is None and self.max_points is None:
-            if self.max_eval_span_days is None:
-                raise ValueError(f"{where} must set at least one bound")
+        self._validate("validated_range")
+
+    def _validate(self, where: str) -> None:
+        """Check the bounds, naming ``where`` in any error.
+
+        Args:
+            where: The range's location, for error messages.
+
+        Raises:
+            ValueError: When a bound is malformed or none is set.
+        """
+        if (
+            self.min_points is None
+            and self.max_points is None
+            and self.max_eval_span_days is None
+        ):
+            raise ValueError(f"{where} must set at least one bound")
         if self.min_points is not None:
             _positive_int(self.min_points, f"{where}.min_points")
         if self.max_points is not None:
@@ -217,14 +230,11 @@ class ValidatedRange:
             ValueError: When a bound is malformed or none is set.
         """
         data = _checks.mapping(data, where)
-        try:
-            return cls(
-                min_points=data.get("min_points"),
-                max_points=data.get("max_points"),
-                max_eval_span_days=data.get("max_eval_span_days"),
-            )
-        except ValueError as error:
-            raise ValueError(str(error).replace("validated_range", where, 1)) from error
+        bounds = cls.__new__(cls)
+        for name in ("min_points", "max_points", "max_eval_span_days"):
+            object.__setattr__(bounds, name, data.get(name))
+        bounds._validate(where)
+        return bounds
 
     def to_dict(self) -> dict[str, Any]:
         """Return the range's JSON form, with only the bounds that are set."""

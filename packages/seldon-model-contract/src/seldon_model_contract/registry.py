@@ -14,9 +14,7 @@ entry records the version that introduced it.
 from collections.abc import Mapping
 from types import MappingProxyType
 
-from seldon_model_contract.version import at_least
-
-_FIRST = "1.1"
+from seldon_model_contract.version import CONTRACT_1_1, at_least
 
 _NIRCAM = (
     "F070W F090W F115W F140M F150W F150W2 F162M F164N F182M F187N F200W "
@@ -35,7 +33,7 @@ _BANDS: dict[str, tuple[str, ...]] = {
 
 REGISTRY: Mapping[str, Mapping[str, str]] = MappingProxyType(
     {
-        survey: MappingProxyType({band: _FIRST for band in bands})
+        survey: MappingProxyType({band: CONTRACT_1_1 for band in bands})
         for survey, bands in _BANDS.items()
     }
 )

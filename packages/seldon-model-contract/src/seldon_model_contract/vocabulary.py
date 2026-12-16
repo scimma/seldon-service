@@ -13,7 +13,7 @@ than dropping it.
 
 from enum import Enum
 
-from seldon_model_contract.version import at_least
+from seldon_model_contract.version import CONTRACT_1_0, CONTRACT_1_1, at_least
 
 
 class RefusalCode(str, Enum):
@@ -73,10 +73,12 @@ _ADDED_IN_1_1 = frozenset(
 )
 
 _REFUSAL_INTRODUCED = {
-    c.value: "1.1" if c.value in _ADDED_IN_1_1 else "1.0" for c in RefusalCode
+    c.value: CONTRACT_1_1 if c.value in _ADDED_IN_1_1 else CONTRACT_1_0
+    for c in RefusalCode
 }
 _CAVEAT_INTRODUCED = {
-    c.value: "1.1" if c.value in _ADDED_IN_1_1 else "1.0" for c in CaveatCode
+    c.value: CONTRACT_1_1 if c.value in _ADDED_IN_1_1 else CONTRACT_1_0
+    for c in CaveatCode
 }
 
 _REFUSAL_VALUES = frozenset(_REFUSAL_INTRODUCED)
