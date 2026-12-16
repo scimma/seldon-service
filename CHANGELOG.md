@@ -8,6 +8,8 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
 ### Added
 
 - Model contract 1.1 (`seldon-model-contract` 1.1.0). It adds a registry of
@@ -18,7 +20,7 @@ and publishes the images (see `docs/guides/releasing.md`).
   each package by the contract version it declares, so a package that
   declares a literal `"1.0"` keeps passing, and checks the 1.1 additions for
   1.1 packages. The service runs 1.0 and 1.1 packages side by side; no
-  database migration.
+  database migration (#44).
 
 ### Migration
 
@@ -36,7 +38,7 @@ and publishes the images (see `docs/guides/releasing.md`).
   `unknown_band`, and it declares its 32-point training minimum and its
   producible bands; its forecasts are unchanged. After the new forecaster
   image deploys, re-enable its heads for 2.1.0 (see
-  `docs/guides/releasing.md`).
+  `docs/guides/releasing.md`) (#44).
 
 ## [0.3.1] - 2026-12-16
 
