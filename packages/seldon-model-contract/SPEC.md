@@ -58,7 +58,7 @@ The survey and band together identify a filter. A package must never treat a poi
   "package_name": "seldon-reference-model",
   "package_version": "2.0.0",
   "contract_version": "1.1",
-  "accepted": [["lsst", "g"], ["lsst", "r"]],
+  "accepted": [["lsst", "u"], ["lsst", "g"], ["lsst", "r"]],
   "heads": [
     {
       "name": "flux_forecast",

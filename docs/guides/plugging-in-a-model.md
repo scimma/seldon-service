@@ -285,7 +285,10 @@ excluded or refused with a reason (section 10).
 
 The kit judges your package by the contract version it declares (SPEC.md
 section 12). A 1.0 package gets the 1.0 checks and fails only if it uses a
-code or field 1.1 added. A 1.1 package also gets three more:
+code or field 1.1 added. If your package was written to the 1.0 version of
+this guide, it sets `contract_version=CONTRACT_VERSION`, which reads `"1.1"`
+once the contract library is 1.1: change it to the literal `"1.0"` before
+upgrading the library, or adopt 1.1 on purpose. A 1.1 package also gets three more:
 
 - `registry`: every accepted, default-band, and producible pair is in
   section 13;

@@ -15,9 +15,19 @@ and publishes the images (see `docs/guides/releasing.md`).
   requested input a package cannot serve, and the `truncated_light_curve`
   caveat. Heads may declare a validated range, whether a scalar's uncertainty
   is calibrated, and the bands they can produce. The conformance kit judges
-  each package by the contract version it declares, so 1.0 packages keep
-  passing, and checks the 1.1 additions for 1.1 packages. The service runs
-  1.0 and 1.1 packages side by side; no migration.
+  each package by the contract version it declares, so a package that
+  declares a literal `"1.0"` keeps passing, and checks the 1.1 additions for
+  1.1 packages. The service runs 1.0 and 1.1 packages side by side; no
+  database migration.
+
+### Migration
+
+- A package written to the 1.0 guide sets
+  `contract_version=CONTRACT_VERSION`, which now reads `"1.1"`. Rebuilt
+  against contract library 1.1 unchanged, it would claim 1.1 and be checked
+  against the survey registry. Before installing library 1.1, either change it
+  to the literal `"1.0"`, or adopt 1.1 deliberately by declaring `"1.1"` and
+  requiring `seldon-model-contract>=1.1,<2`.
 
 ### Changed
 
