@@ -82,7 +82,7 @@ The survey and band together identify a filter. A package must never treat a poi
 - From 1.1 a head may also declare, each optional and omitted when not set:
   - `validated_range`: the range of input the head was trained and checked on, with any of `min_points`, `max_points` (positive integers, `min_points` not above `max_points`), and `max_eval_span_days` (a positive number of days). Section 9 says how each is measured and which caveat it calls for. Declare only a bound you can measure.
   - `uncertainty_calibrated`: `true` or `false`, on a `scalar` head only, saying whether the `uncertainty` it returns is a calibrated one or only indicative.
-  - `producible`: the `[survey, band]` pairs the head can return, on a head with a `bands` input only. Its default bands must be among them. A band the head can produce without training data is still producible; its products carry `untrained_band`.
+  - `producible`: the `[survey, band]` pairs the head can return, on a head with a `bands` input only. Every producible pair is also in `accepted`, and the head's default bands are among them. A band the head can produce without training data is still producible; its products carry `untrained_band`.
 - In a 1.1 declaration every `accepted`, default-band, and producible pair is registered (section 13).
 
 ## 5. Head inputs

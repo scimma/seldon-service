@@ -4,6 +4,10 @@ Each check exercises one rule of ``SPEC.md`` through the package's own
 ``describe`` and ``predict``, using the sample packets under ``samples/`` and
 variants derived from them. A check that cannot run because an earlier one
 failed is reported as failed with the reason, never skipped silently.
+
+The kit judges a package by the contract version it declares. A check for a
+rule a later minor version added passes as not applicable for an older
+package, and says so.
 """
 
 import json
@@ -13,11 +17,27 @@ from dataclasses import replace
 from importlib import resources
 from typing import Any
 
-from seldon_model_contract.heads import Declaration, HeadRequest, InputKind, TimeGrid
+from seldon_model_contract.heads import (
+    Declaration,
+    HeadDeclaration,
+    HeadRequest,
+    InputKind,
+    TimeGrid,
+)
 from seldon_model_contract.packets import Packet
+from seldon_model_contract.registry import (
+    is_registered,
+    registered_bands,
+    registered_surveys,
+)
 from seldon_model_contract.results import ObjectResult, Outcome, Product, Refusal
-from seldon_model_contract.version import CONTRACT_VERSION, is_supported
-from seldon_model_contract.vocabulary import CaveatCode, RefusalCode
+from seldon_model_contract.version import CONTRACT_VERSION, at_least, is_supported
+from seldon_model_contract.vocabulary import (
+    CaveatCode,
+    RefusalCode,
+    caveat_known_at,
+    refusal_known_at,
+)
 
 from seldon_model_contract.conformance.report import Report
 
@@ -25,6 +45,14 @@ REL_TOL = 1e-4
 ABS_TOL = 1e-4
 SAMPLE_FILES = ("rubin.json", "ztf.json", "roman.json", "mixed.json")
 FALLBACK_UNACCEPTED = ("conformance-kit", "unknown")
+FIRST_WITH_REGISTRY = "1.1"
+DATA_REFUSALS = frozenset(
+    {
+        RefusalCode.UNKNOWN_BAND.value,
+        RefusalCode.MISSING_ZERO_POINT.value,
+        RefusalCode.NO_USABLE_OBSERVATIONS.value,
+    }
+)
 
 
 def load_samples() -> list[Packet]:
@@ -117,6 +145,105 @@ def outcomes_agree(a: Outcome, b: Outcome) -> bool:
     )
 
 
+def _resized(packet: Packet, n: int, object_id: str) -> Packet:
+    """Return a deterministic copy of ``packet`` with exactly ``n`` points.
+
+    Extra points repeat the originals a hundredth of a day later per pass, so
+    the object's time span barely changes whatever ``n`` is.
+    """
+    points = tuple(
+        replace(
+            packet.points[i % len(packet.points)],
+            time=packet.points[i % len(packet.points)].time
+            + 0.01 * (i // len(packet.points)),
+        )
+        for i in range(n)
+    )
+    return replace(packet, object_id=object_id, points=points)
+
+
+def _with_inputs(
+    requests: Sequence[HeadRequest],
+    head: str,
+    object_id: str,
+    kind: InputKind,
+    value: tuple[Any, ...],
+) -> list[HeadRequest]:
+    """Return ``requests`` with one object's input of one kind replaced."""
+    changed = []
+    for request in requests:
+        if request.head == head:
+            inputs = {k: dict(v) for k, v in request.inputs.items()}
+            inputs[object_id][kind] = value
+            request = HeadRequest(request.head, inputs)
+        changed.append(request)
+    return changed
+
+
+def range_problem(
+    declaration: Declaration,
+    head: HeadDeclaration,
+    packet: Packet,
+    request: HeadRequest,
+    outcome: Outcome,
+) -> str | None:
+    """Describe how ``outcome`` breaks the head's declared validated range.
+
+    Points are the packet's points in accepted pairs, counted before any
+    truncation. The evaluation span runs from the earliest of them to the
+    latest requested time, for a head with a ``times`` input. A refusal
+    always satisfies the range.
+
+    Args:
+        declaration: The package's declaration.
+        head: The head, which declares a validated range.
+        packet: The object that was sent.
+        request: The request for this head.
+        outcome: What the package returned for the object and head.
+
+    Returns:
+        ``None`` when the outcome is a refusal or carries every caveat the
+        range calls for; otherwise a message naming the first gap.
+    """
+    bounds = head.validated_range
+    if bounds is None or isinstance(outcome, Refusal):
+        return None
+    where = f"{packet.object_id}/{head.name}"
+    caveats = {c.code: c for c in outcome.caveats}
+    points = [p for p in packet.points if (p.survey, p.band) in declaration.accepted]
+    n = len(points)
+    if bounds.min_points is not None and n < bounds.min_points:
+        if CaveatCode.SPARSE_LIGHT_CURVE.value not in caveats:
+            return (
+                f"{where}: {n} points is below min_points {bounds.min_points} "
+                "and the product has no sparse_light_curve caveat"
+            )
+    if bounds.max_points is not None and n > bounds.max_points:
+        truncated = caveats.get(CaveatCode.TRUNCATED_LIGHT_CURVE.value)
+        if truncated is None:
+            return (
+                f"{where}: {n} points is above max_points {bounds.max_points} "
+                "and the product has no truncated_light_curve caveat"
+            )
+        expected = {"n_observations": n, "max_points": bounds.max_points}
+        got = {k: truncated.detail.get(k) for k in expected}
+        if got != expected:
+            return (
+                f"{where}: truncated_light_curve detail is {got}, expected {expected}"
+            )
+    times = request.for_object(packet.object_id).get(InputKind.TIMES)
+    if bounds.max_eval_span_days is not None and times and points:
+        span = max(times) - min(p.time for p in points)
+        if span > bounds.max_eval_span_days:
+            if CaveatCode.EVAL_SPAN_BEYOND_TRAINING.value not in caveats:
+                return (
+                    f"{where}: evaluation span {span:.2f} days is past "
+                    f"max_eval_span_days {bounds.max_eval_span_days} and the "
+                    "product has no eval_span_beyond_training caveat"
+                )
+    return None
+
+
 class IncompleteResultsError(AssertionError):
     """A predict call did not return exactly what the contract requires."""
 
@@ -166,19 +293,39 @@ class Run:
         self.max_batch = max_batch
         self.declaration: Declaration | None = None
 
-    def predict(self, packets: Sequence[Packet]) -> list[ObjectResult]:
+    @property
+    def version(self) -> str:
+        """The contract version the package declares."""
+        assert self.declaration is not None
+        return self.declaration.contract_version
+
+    @property
+    def has_registry(self) -> bool:
+        """Whether the declared version includes the 1.1 additions."""
+        return at_least(self.version, FIRST_WITH_REGISTRY)
+
+    def predict(
+        self,
+        packets: Sequence[Packet],
+        requests: Sequence[HeadRequest] | None = None,
+    ) -> list[ObjectResult]:
         """Call the package for ``packets`` with every head requested.
 
         Every call is held to the completeness rule, so a package cannot drop
         objects or heads at batch sizes only one check uses.
 
+        Args:
+            packets: The batch.
+            requests: One request per declared head; the heads' default
+                inputs when omitted.
+
         Raises:
             IncompleteResultsError: When the results break that rule.
         """
         assert self.declaration is not None
-        results = list(
-            self.package.predict(packets, requests_for(self.declaration, packets))
-        )
+        if requests is None:
+            requests = requests_for(self.declaration, packets)
+        results = list(self.package.predict(packets, requests))
         problem = completeness_problem(self.declaration, packets, results)
         if problem:
             raise IncompleteResultsError(problem)
@@ -208,6 +355,18 @@ class Run:
         if not declaration.heads:
             self.report.add("declaration", False, "the package declares no heads")
             return False
+        if not at_least(declaration.contract_version, FIRST_WITH_REGISTRY):
+            for head in declaration.heads:
+                newer = head.fields_added_in_1_1()
+                if newer:
+                    self.report.add(
+                        "declaration",
+                        False,
+                        f"head {head.name!r} sets {', '.join(newer)}, added in "
+                        f"contract {FIRST_WITH_REGISTRY}, but the package declares "
+                        f"{declaration.contract_version}",
+                    )
+                    return False
         self.declaration = declaration
         self.report.add(
             "declaration",
@@ -236,17 +395,22 @@ class Run:
         self._guarded("completeness", body)
 
     def check_vocabulary(self, samples: Sequence[Packet]) -> None:
-        """Every refusal and caveat code is in the contract vocabulary."""
+        """Every refusal and caveat code is in the declared version's vocabulary."""
 
         def body() -> str | None:
             for result in self.predict(samples):
                 for head, outcome in result.outcomes.items():
                     if isinstance(outcome, Refusal):
-                        unknown = [] if outcome.is_known else [outcome.code]
+                        known = refusal_known_at(outcome.code, self.version)
+                        unknown = [] if known else [outcome.code]
                     else:
-                        unknown = [c.code for c in outcome.caveats if not c.is_known]
+                        unknown = [
+                            c.code
+                            for c in outcome.caveats
+                            if not caveat_known_at(c.code, self.version)
+                        ]
                     if unknown:
-                        return f"{result.object_id}/{head}: codes {unknown} are not in the vocabulary"
+                        return f"{result.object_id}/{head}: codes {unknown} are not in the contract {self.version} vocabulary"
             return None
 
         self._guarded("vocabulary", body)
@@ -331,6 +495,214 @@ class Run:
 
         self._guarded("exclusion", body)
 
+    def _not_applicable(self, name: str) -> bool:
+        if self.has_registry:
+            return False
+        self.report.add(
+            name,
+            True,
+            f"not applicable: the package declares contract {self.version}",
+        )
+        return True
+
+    def check_registry(self) -> None:
+        """Every pair in a 1.1 declaration is a registered survey and band."""
+        if self._not_applicable("registry"):
+            return
+
+        def body() -> str | None:
+            assert self.declaration is not None
+            named: list[tuple[str, tuple[str, str]]] = [
+                ("accepted", pair) for pair in sorted(self.declaration.accepted)
+            ]
+            for head in self.declaration.heads:
+                for pair in head.inputs.get(InputKind.BANDS, ()):
+                    named.append((f"head {head.name!r} default bands", tuple(pair)))
+                for pair in sorted(head.producible or ()):
+                    named.append((f"head {head.name!r} producible", pair))
+            for where, (survey, band) in named:
+                if not is_registered(survey, band, self.version):
+                    return (
+                        f"{where} names {survey} {band}, which is not a registered "
+                        f"survey and band in contract {self.version}"
+                    )
+            return None
+
+        self._guarded("registry", body)
+
+    def _unproducible_pair(self, head: HeadDeclaration) -> tuple[str, str] | None:
+        assert head.producible is not None
+        for survey in registered_surveys(self.version):
+            for band in registered_bands(survey, self.version):
+                if (survey, band) not in head.producible:
+                    return survey, band
+        return None
+
+    def check_producible(self, samples: Sequence[Packet]) -> None:
+        """Default bands are producible, and an unproducible band is refused."""
+        if self._not_applicable("producible"):
+            return
+
+        def body() -> str | None:
+            assert self.declaration is not None
+            heads = [h for h in self.declaration.heads if h.producible is not None]
+            for head in heads:
+                assert head.producible is not None
+                outside = [
+                    tuple(p)
+                    for p in head.inputs.get(InputKind.BANDS, ())
+                    if tuple(p) not in head.producible
+                ]
+                if outside:
+                    return f"head {head.name!r} default bands {outside} are not among its producible pairs"
+                if not head.producible <= self.declaration.accepted:
+                    extra = sorted(head.producible - self.declaration.accepted)
+                    return (
+                        f"head {head.name!r} producible pairs {extra} are not accepted"
+                    )
+            base = self._accepted_base(samples)
+            if base is None:
+                return "no sample has points in an accepted pair"
+            default = self.predict([base])[0]
+            for head in heads:
+                pair = self._unproducible_pair(head)
+                if pair is None:
+                    continue
+                requests = _with_inputs(
+                    requests_for(self.declaration, [base]),
+                    head.name,
+                    base.object_id,
+                    InputKind.BANDS,
+                    (pair,),
+                )
+                outcome = self.predict([base], requests)[0].outcomes[head.name]
+                code = outcome.code if isinstance(outcome, Refusal) else None
+                if code == RefusalCode.UNSUPPORTED_REQUEST.value:
+                    continue
+                # A problem with the object's own data takes precedence over a
+                # problem with the request, so the same data refusal the
+                # default request gets is also correct here.
+                earned = default.outcomes[head.name]
+                if (
+                    code in DATA_REFUSALS
+                    and isinstance(earned, Refusal)
+                    and earned.code == code
+                ):
+                    continue
+                got = f"refusal {code}" if code else "a product"
+                return f"head {head.name!r}: a request for unproducible {pair[0]} {pair[1]} got {got}, expected unsupported_request"
+            return None
+
+        self._guarded("producible", body)
+
+    def check_ranges(self, samples: Sequence[Packet]) -> None:
+        """Products outside a declared validated range carry the matching caveat."""
+        if self._not_applicable("ranges"):
+            return
+
+        def body() -> str | None:
+            assert self.declaration is not None
+            heads = [h for h in self.declaration.heads if h.validated_range]
+            if not heads:
+                return None
+            base = self._accepted_base(samples)
+            if base is None:
+                return "no sample has points in an accepted pair"
+            packets = list(samples)
+            for head in heads:
+                bounds = head.validated_range
+                assert bounds is not None
+                for n in (bounds.min_points, bounds.max_points):
+                    if n is None:
+                        continue
+                    for size in (n - 1, n, n + 1):
+                        if size > 0:
+                            packets.append(_resized(base, size, f"{head.name}-n{size}"))
+            problem = self._range_problems(packets)
+            if problem:
+                return problem
+            for head in heads:
+                problem = self._over_maximum_problem(head, base) or self._span_problem(
+                    head, base
+                )
+                if problem:
+                    return problem
+            return None
+
+        self._guarded("ranges", body)
+
+    def _range_problems(
+        self,
+        packets: Sequence[Packet],
+        requests: Sequence[HeadRequest] | None = None,
+    ) -> str | None:
+        assert self.declaration is not None
+        if requests is None:
+            requests = requests_for(self.declaration, packets)
+        by_head = {r.head: r for r in requests}
+        results = self.predict(packets, requests)
+        for packet, result in zip(packets, results):
+            for head in self.declaration.heads:
+                problem = range_problem(
+                    self.declaration,
+                    head,
+                    packet,
+                    by_head[head.name],
+                    result.outcomes[head.name],
+                )
+                if problem:
+                    return problem
+        return None
+
+    def _over_maximum_problem(self, head: HeadDeclaration, base: Packet) -> str | None:
+        """An over-long curve with non-detections and foreign points, in two orders."""
+        bounds = head.validated_range
+        if bounds is None or bounds.max_points is None:
+            return None
+        long = _resized(base, bounds.max_points + 20, f"{head.name}-over-max")
+        survey, band = self._unaccepted_pair()
+        points = tuple(
+            replace(p, detected=False) if i % 5 == 0 else p
+            for i, p in enumerate(long.points)
+        ) + tuple(replace(p, survey=survey, band=band) for p in long.points[:3])
+        forward = replace(long, points=points)
+        backward = replace(
+            long, object_id=f"{long.object_id}-reversed", points=points[::-1]
+        )
+        problem = self._range_problems([forward, backward])
+        if problem:
+            return problem
+        a, b = self.predict([forward, backward])
+        if not outcomes_agree(a.outcomes[head.name], b.outcomes[head.name]):
+            return f"head {head.name!r}: an over-long curve gives a different result when its points arrive in reverse order"
+        return None
+
+    def _span_problem(self, head: HeadDeclaration, base: Packet) -> str | None:
+        """A request whose times reach past the declared span."""
+        bounds = head.validated_range
+        if (
+            bounds is None
+            or bounds.max_eval_span_days is None
+            or InputKind.TIMES not in head.inputs
+        ):
+            return None
+        assert self.declaration is not None
+        packet = replace(base, object_id=f"{head.name}-past-span")
+        accepted = [
+            p.time
+            for p in packet.points
+            if (p.survey, p.band) in self.declaration.accepted
+        ]
+        requests = requests_for(self.declaration, [packet])
+        default = next(r for r in requests if r.head == head.name)
+        times = tuple(default.for_object(packet.object_id)[InputKind.TIMES]) + (
+            min(accepted) + bounds.max_eval_span_days + 1.0,
+        )
+        requests = _with_inputs(
+            requests, head.name, packet.object_id, InputKind.TIMES, times
+        )
+        return self._range_problems([packet], requests)
+
     def check_batch_independence(self, samples: Sequence[Packet]) -> None:
         """An object's results do not depend on its batch or batch size."""
 
@@ -398,6 +770,9 @@ def run_checks(package: Any, report: Report, max_batch: int = 32) -> Report:
     run.check_completeness(samples)
     run.check_vocabulary(samples)
     run.check_exclusion(samples)
+    run.check_registry()
+    run.check_producible(samples)
+    run.check_ranges(samples)
     run.check_batch_independence(samples)
     run.check_json_round_trip(samples)
     run.check_determinism(samples)

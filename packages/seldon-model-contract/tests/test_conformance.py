@@ -18,6 +18,7 @@ from seldon_model_contract import (
     Product,
     Refusal,
     TimeGrid,
+    ValidatedRange,
 )
 from seldon_model_contract.conformance import check_package
 from seldon_model_contract.conformance.__main__ import main
@@ -234,6 +235,240 @@ class RaisingDescribeStub(ConformingStub):
         raise RuntimeError("checkpoint missing")
 
 
+class Accepts1_0Unregistered(ConformingStub):
+    """A 1.0 package naming a survey contract 1.1 does not register."""
+
+    accepted = ACCEPTED | {("hst", "F606W")}
+    version = "1.0"
+
+    def describe(self) -> Declaration:
+        declaration = super().describe()
+        return Declaration(
+            declaration.package_name,
+            declaration.package_version,
+            self.version,
+            self.accepted,
+            declaration.heads,
+        )
+
+
+class Accepts1_1Unregistered(Accepts1_0Unregistered):
+    version = "1.1"
+
+
+class RangeOn1_0Stub(ConformingStub):
+    """Declares 1.0 but sets a field contract 1.1 added."""
+
+    def describe(self) -> Declaration:
+        declaration = super().describe()
+        flux, classification = declaration.heads
+        return Declaration(
+            declaration.package_name,
+            declaration.package_version,
+            "1.0",
+            declaration.accepted,
+            (
+                flux,
+                HeadDeclaration(
+                    classification.name,
+                    classification.output_kind,
+                    validated_range=ValidatedRange(min_points=4),
+                ),
+            ),
+        )
+
+
+class UnsupportedRequestStub(ConformingStub):
+    """Refuses classification with the 1.1 code while declaring 1.0."""
+
+    version = "1.0"
+
+    def describe(self) -> Declaration:
+        declaration = super().describe()
+        return Declaration(
+            declaration.package_name,
+            declaration.package_version,
+            self.version,
+            declaration.accepted,
+            declaration.heads,
+        )
+
+    def outcome(self, packet: Packet, request: HeadRequest, batch_size: int):
+        if request.head == "classification" and self.accepted_points(packet):
+            return Refusal("unsupported_request", "no classifier", {})
+        return super().outcome(packet, request, batch_size)
+
+
+class UnsupportedRequest1_1Stub(UnsupportedRequestStub):
+    version = "1.1"
+
+
+PRODUCIBLE = frozenset(("lsst", b) for b in "ugrizy")
+RANGE = ValidatedRange(min_points=4, max_points=60, max_eval_span_days=200.0)
+
+
+class Conforming1_1Stub(ConformingStub):
+    """A 1.1 package: producible LSST bands and a validated range on both heads.
+
+    It thins an over-long curve to evenly spaced points in time order, so the
+    result does not depend on the order points arrive in.
+    """
+
+    producible = PRODUCIBLE
+    defaults = (("lsst", "g"), ("lsst", "r"))
+    range = RANGE
+
+    def describe(self) -> Declaration:
+        return Declaration(
+            package_name="conforming-stub-1-1",
+            package_version="0.2.0",
+            contract_version="1.1",
+            accepted=ACCEPTED,
+            heads=(
+                HeadDeclaration(
+                    "flux_forecast",
+                    OutputKind.FLUX_SERIES,
+                    {
+                        InputKind.TIMES: TimeGrid(0.0, 10.0, 5.0),
+                        InputKind.BANDS: self.defaults,
+                    },
+                    validated_range=self.range,
+                    producible=self.producible,
+                ),
+                HeadDeclaration(
+                    "classification",
+                    OutputKind.CLASS_PROBABILITIES,
+                    validated_range=self.range,
+                ),
+            ),
+        )
+
+    def used_points(self, packet: Packet) -> list:
+        points = sorted(
+            self.accepted_points(packet), key=lambda p: (p.time, p.band, p.flux)
+        )
+        limit = self.range.max_points
+        if len(points) <= limit:
+            return points
+        step = (len(points) - 1) / (limit - 1)
+        return [points[round(i * step)] for i in range(limit)]
+
+    def level(self, packet: Packet) -> float:
+        points = self.used_points(packet)
+        return sum(p.flux * 10 ** (-0.4 * (p.zero_point - 27.5)) for p in points) / len(
+            points
+        )
+
+    def range_caveats(self, packet: Packet, request: HeadRequest) -> list[Caveat]:
+        points = self.accepted_points(packet)
+        n = len(points)
+        caveats = []
+        if n < self.range.min_points:
+            caveats.append(
+                Caveat(
+                    "sparse_light_curve",
+                    {"n_observations": n, "min_points": self.range.min_points},
+                )
+            )
+        if n > self.range.max_points:
+            caveats.append(
+                Caveat(
+                    "truncated_light_curve",
+                    {"n_observations": n, "max_points": self.range.max_points},
+                )
+            )
+        times = request.for_object(packet.object_id).get(InputKind.TIMES)
+        if times:
+            span = max(times) - min(p.time for p in points)
+            if span > self.range.max_eval_span_days:
+                caveats.append(
+                    Caveat("eval_span_beyond_training", {"eval_span_days": span})
+                )
+        return caveats
+
+    def outcome(self, packet: Packet, request: HeadRequest, batch_size: int):
+        outcome = super().outcome(packet, request, batch_size)
+        if isinstance(outcome, Refusal):
+            return outcome
+        bands = request.for_object(packet.object_id).get(InputKind.BANDS, ())
+        if any(tuple(b) not in self.producible for b in bands):
+            return Refusal("unsupported_request", "band not producible", {})
+        return Product(
+            outcome.kind,
+            outcome.payload,
+            outcome.caveats + tuple(self.range_caveats(packet, request)),
+        )
+
+
+class Unregistered1_1Stub(Conforming1_1Stub):
+    producible = PRODUCIBLE | {("lsst", "Y")}
+
+
+class DefaultsNotProducibleStub(Conforming1_1Stub):
+    defaults = (("lsst", "g"), ("roman", "F062"))
+
+
+class UnproducibleAsUnknownBandStub(Conforming1_1Stub):
+    def outcome(self, packet: Packet, request: HeadRequest, batch_size: int):
+        outcome = super().outcome(packet, request, batch_size)
+        if isinstance(outcome, Refusal) and outcome.code == "unsupported_request":
+            return Refusal("unknown_band", "band not producible", {"pairs": []})
+        return outcome
+
+
+class NoTruncationCaveatStub(Conforming1_1Stub):
+    def range_caveats(self, packet: Packet, request: HeadRequest) -> list[Caveat]:
+        return [
+            c
+            for c in super().range_caveats(packet, request)
+            if c.code != "truncated_light_curve"
+        ]
+
+
+class MiscountedTruncationStub(Conforming1_1Stub):
+    def range_caveats(self, packet: Packet, request: HeadRequest) -> list[Caveat]:
+        return [
+            (
+                Caveat(c.code, {**c.detail, "n_observations": self.range.max_points})
+                if c.code == "truncated_light_curve"
+                else c
+            )
+            for c in super().range_caveats(packet, request)
+        ]
+
+
+class RefusesOverRangeStub(Conforming1_1Stub):
+    def outcome(self, packet: Packet, request: HeadRequest, batch_size: int):
+        if len(self.accepted_points(packet)) > self.range.max_points:
+            return Refusal("incompatible_checkpoint", "too many points", {})
+        return super().outcome(packet, request, batch_size)
+
+
+class NoSparseCaveatStub(Conforming1_1Stub):
+    def range_caveats(self, packet: Packet, request: HeadRequest) -> list[Caveat]:
+        return [
+            c
+            for c in super().range_caveats(packet, request)
+            if c.code != "sparse_light_curve"
+        ]
+
+
+class NoSpanCaveatStub(Conforming1_1Stub):
+    def range_caveats(self, packet: Packet, request: HeadRequest) -> list[Caveat]:
+        return [
+            c
+            for c in super().range_caveats(packet, request)
+            if c.code != "eval_span_beyond_training"
+        ]
+
+
+class OrderDependentTruncationStub(Conforming1_1Stub):
+    """Keeps the first points it is given instead of thinning them in time order."""
+
+    def used_points(self, packet: Packet) -> list:
+        return self.accepted_points(packet)[: self.range.max_points]
+
+
 def failed_checks(package: object) -> set[str]:
     return {
         r.name
@@ -253,6 +488,9 @@ class ConformanceKitTests(unittest.TestCase):
                 "completeness",
                 "vocabulary",
                 "exclusion",
+                "registry",
+                "producible",
+                "ranges",
                 "batch_independence",
                 "json_round_trip",
                 "determinism",
@@ -312,6 +550,61 @@ class ConformanceKitTests(unittest.TestCase):
         self.assertEqual(
             [(r.name, r.passed) for r in report.results], [("declaration", False)]
         )
+
+
+class Contract1_1Tests(unittest.TestCase):
+    """The kit judges each package by the contract version it declares."""
+
+    def test_conforming_1_1_stub_passes_every_check(self) -> None:
+        report = check_package(Conforming1_1Stub(), "stub", max_batch=12)
+        self.assertTrue(report.passed, report.render())
+
+    def test_unregistered_pair_passes_at_1_0_and_fails_registry_at_1_1(self) -> None:
+        self.assertEqual(failed_checks(Accepts1_0Unregistered()), set())
+        report = check_package(Accepts1_1Unregistered(), "stub", max_batch=12)
+        failures = {r.name: r.message for r in report.results if not r.passed}
+        self.assertEqual(set(failures), {"registry"})
+        self.assertIn("hst F606W", failures["registry"])
+
+    def test_unregistered_producible_band_fails_registry(self) -> None:
+        self.assertIn("registry", failed_checks(Unregistered1_1Stub()))
+
+    def test_a_1_1_field_in_a_1_0_declaration_fails_the_declaration(self) -> None:
+        report = check_package(RangeOn1_0Stub(), "stub")
+        self.assertEqual(
+            [(r.name, r.passed) for r in report.results], [("declaration", False)]
+        )
+        self.assertIn("validated_range", report.results[0].message)
+
+    def test_1_1_code_fails_vocabulary_at_1_0_and_passes_at_1_1(self) -> None:
+        self.assertIn("vocabulary", failed_checks(UnsupportedRequestStub()))
+        self.assertNotIn("vocabulary", failed_checks(UnsupportedRequest1_1Stub()))
+
+    def test_defaults_outside_producible_fail_producible(self) -> None:
+        self.assertIn("producible", failed_checks(DefaultsNotProducibleStub()))
+
+    def test_unproducible_band_refused_with_unknown_band_fails_producible(
+        self,
+    ) -> None:
+        self.assertEqual(failed_checks(UnproducibleAsUnknownBandStub()), {"producible"})
+
+    def test_missing_truncation_caveat_fails_ranges(self) -> None:
+        self.assertEqual(failed_checks(NoTruncationCaveatStub()), {"ranges"})
+
+    def test_wrong_truncation_count_fails_ranges(self) -> None:
+        self.assertEqual(failed_checks(MiscountedTruncationStub()), {"ranges"})
+
+    def test_refusing_an_over_range_object_passes(self) -> None:
+        self.assertEqual(failed_checks(RefusesOverRangeStub()), set())
+
+    def test_missing_sparse_caveat_fails_ranges(self) -> None:
+        self.assertEqual(failed_checks(NoSparseCaveatStub()), {"ranges"})
+
+    def test_missing_span_caveat_fails_ranges(self) -> None:
+        self.assertEqual(failed_checks(NoSpanCaveatStub()), {"ranges"})
+
+    def test_truncation_that_depends_on_point_order_fails_ranges(self) -> None:
+        self.assertIn("ranges", failed_checks(OrderDependentTruncationStub()))
 
 
 class CommandLineTests(unittest.TestCase):
