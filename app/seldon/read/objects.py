@@ -378,7 +378,7 @@ def forecast_grid(
             deployment__package_name=package_name,
             deployment__package_version=package_version,
             head=head,
-            state="product",
+            state=OutcomeClaim.State.PRODUCT,
             product__output_kind=OutputKind.FLUX_SERIES,
         )
         .select_related("deployment", "product")

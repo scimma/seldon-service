@@ -268,11 +268,13 @@ def forecast(
     """
     object_id = _identifier(dia_object_id, "dia_object_id")
     source_id = _identifier(dia_source_id, "dia_source_id")
-    names = [
-        _required_text(request, name)
-        for name in ("package_name", "package_version", "head")
-    ]
-    found = forecast_grid(object_id, source_id, *names)
+    found = forecast_grid(
+        object_id,
+        source_id,
+        package_name=_required_text(request, "package_name"),
+        package_version=_required_text(request, "package_version"),
+        head=_required_text(request, "head"),
+    )
     if found is None:
         raise ApiError(
             "forecast_not_found",
