@@ -182,7 +182,7 @@ def _settled_claims(**filters: Any) -> Any:
 
 def _object_records(
     rubin_object: RubinObject, detailed: bool
-) -> tuple[list[dict[str, Any]], list[int | None], list[dict[str, Any]]]:
+) -> tuple[list[tuple[dict[str, Any], int | None]], list[dict[str, Any]]]:
     """Collect one object's outcomes and its detections without one.
 
     Args:
@@ -191,9 +191,9 @@ def _object_records(
             report (see ``_detail_fields``).
 
     Returns:
-        The outcome records in observation order, then stored order; the
-        product id behind each record (``None`` for a refusal or failure);
-        and the detections with no outcome yet.
+        Each outcome record, in observation order, then stored order, paired
+        with the id of the product behind it (``None`` for a refusal or
+        failure); and the detections with no outcome yet.
     """
     detections = list(rubin_object.detections.order_by("observed_mjd", "dia_source_id"))
     brokers: dict[int, list[str]] = defaultdict(list)
@@ -206,8 +206,7 @@ def _object_records(
     for claim in _settled_claims(detection__in=detections).order_by("pk"):
         claims[claim.detection_id].append(claim)
 
-    records = []
-    product_ids: list[int | None] = []
+    records: list[tuple[dict[str, Any], int | None]] = []
     unresolved = []
     for detection in detections:
         observed = mjd_to_utc(detection.observed_mjd)
@@ -228,10 +227,11 @@ def _object_records(
             record = {**common, **outcome_fields(claim), "qualifying_event": event}
             if detailed:
                 record.update(_detail_fields(claim))
-            records.append(record)
             outcome = settled_outcome(claim)
-            product_ids.append(outcome.pk if isinstance(outcome, Product) else None)
-    return records, product_ids, unresolved
+            records.append(
+                (record, outcome.pk if isinstance(outcome, Product) else None)
+            )
+    return records, unresolved
 
 
 def _qualifying_event(rubin_object: RubinObject) -> dict[str, Any] | None:
@@ -283,11 +283,11 @@ def object_report(dia_object_id: int) -> dict[str, Any] | None:
     rubin_object = _find_object(dia_object_id)
     if rubin_object is None:
         return None
-    records, _, unresolved = _object_records(rubin_object, detailed=False)
+    paired, unresolved = _object_records(rubin_object, detailed=False)
     return {
         "dia_object_id": rubin_object.dia_object_id,
         "qualifying_event": _qualifying_event(rubin_object),
-        "records": records,
+        "records": [record for record, _ in paired],
         "unresolved_detections": unresolved,
     }
 
@@ -314,10 +314,10 @@ def object_detail(dia_object_id: int) -> dict[str, Any] | None:
     rubin_object = _find_object(dia_object_id)
     if rubin_object is None:
         return None
-    records, product_ids, unresolved = _object_records(rubin_object, detailed=True)
+    paired, unresolved = _object_records(rubin_object, detailed=True)
     grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
     newest: dict[tuple[str, str, str], tuple[dict[str, Any], int]] = {}
-    for record, product_id in zip(records, product_ids):
+    for record, product_id in paired:
         key = (record["package_name"], record["package_version"], record["head"])
         grouped[key].append(record)
         if record["has_flux_series"]:
