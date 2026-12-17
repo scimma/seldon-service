@@ -8,6 +8,17 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-17
+
+### Fixed
+
+- The object page answered 502 for long-lived objects: its API call loaded
+  the input light curve stored with every product, which the page never
+  shows, and for an object with a few hundred detections that took the web
+  container past its memory limit, so it was killed along with every
+  request in flight. The object detail no longer loads those light curves
+  (#46).
+
 ## [0.4.0] - 2026-12-16
 
 ### Added

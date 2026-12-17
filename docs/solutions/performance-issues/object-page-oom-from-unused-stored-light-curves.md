@@ -72,7 +72,7 @@ OutcomeClaim.objects.filter(detection__in=detections, state__in=SETTLED)
 `ObjectDetailTests.test_stored_input_light_curves_are_not_loaded` in
 `app/seldon/tests/test_read_objects.py` captures the queries `object_detail` runs and
 fails if any selects `"seldon_product"."light_curve"`. The fix and test ship in the change
-that adds this learning (merge pending as of this writing).
+that adds this learning, scimma/seldon-service#46 (merge pending as of this writing).
 
 How the memory was measured, without touching DEV again:
 
