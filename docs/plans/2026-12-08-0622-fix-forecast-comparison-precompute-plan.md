@@ -103,7 +103,7 @@ Peak memory and time both grow linearly with forecasts in range. Measured locall
 - `app/seldon/models.py:518-616` (`IntakeLagCount`): an existing stored aggregate kept up to date by the service.
 - `seldon-k8s-gitops/apps/seldon-service/values.yaml`: web runs 2 gunicorn workers in a 1 GiB container; the consumer is one replica with 1 CPU and 1 GiB.
 - `docs/solutions/broker-intake/consumer-tests-need-a-fixed-clock.md`, `docs/solutions/ml-runtime/seldon-cpu-viability.md`: consumer tests need a `FakeClock`; a DEV OOM is invisible in scraped memory, so a housekeeping step must bound its own memory.
-- `docs/grounding/forecast-comparison-precompute.md`: grounding dossier with quoted code locations (untracked).
+- `docs/grounding/forecast-comparison-precompute.md`: grounding dossier with quoted code locations.
 
 Product Contract preservation: changed only in Dependencies / Assumptions, Sources, and the removal of the Deferred-to-Planning questions this Planning Contract answers; R1-R10, AE1-AE6 and the Key Decisions are unchanged.
 
