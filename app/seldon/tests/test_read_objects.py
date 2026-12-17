@@ -5,6 +5,8 @@ check the plain dictionaries the queries return. These need the compose
 ``db`` service; run them with ``run/seldonctl slim_dev test``.
 """
 
+import re
+
 from django.db import connection
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
@@ -182,6 +184,30 @@ class ObjectDetailTests(TestCase):
         self.assertEqual(classes["predicted_class"], "SNIa")
         self.assertIsNone(classes["flux_series"])
 
+    def test_grid_of_the_newest_flux_forecast_survives_a_later_failure(
+        self,
+    ) -> None:
+        """1.0.0's flux head failed on its newest detection, so the grid it
+        sends is that of its newest flux forecast, the first detection's;
+        the refusal and the failure have no flux forecast."""
+        old = {
+            o["dia_source_id"]: o
+            for o in self.outcomes()
+            if o["package_version"] == "1.0.0"
+        }
+
+        self.assertTrue(old[31]["has_flux_series"])
+        self.assertEqual(old[31]["flux_series"]["flux"], [100.0, 200.0])
+        for refused_or_failed in (old[32], old[33]):
+            self.assertFalse(refused_or_failed["has_flux_series"])
+            self.assertIsNone(refused_or_failed["flux_series"])
+
+    def test_class_probabilities_head_has_no_flux_forecast(self) -> None:
+        """A class-probabilities product has no flux forecast to send."""
+        (classes,) = [o for o in self.outcomes() if o["head"] == CLASSES]
+
+        self.assertFalse(classes["has_flux_series"])
+
     def test_detail_includes_the_light_curve(self) -> None:
         """The detail carries the object's own light curve."""
         detail = object_detail(3003)
@@ -192,6 +218,162 @@ class ObjectDetailTests(TestCase):
     def test_unknown_object_gives_none(self) -> None:
         """An object the service never received has no detail."""
         self.assertIsNone(object_detail(9999))
+
+
+def flux_payload(first: float) -> dict:
+    """Build a flux series whose first flux value tells forecasts apart.
+
+    Args:
+        first: The first flux value.
+
+    Returns:
+        A two-point flux series at the nJy zero point.
+    """
+    return {**FLUX_PAYLOAD, "flux": [first, first + 1.0]}
+
+
+def whole_payload_queries(queries: CaptureQueriesContext) -> list[str]:
+    """Find the queries that select products' whole payload column.
+
+    A key lookup on the payload also names the column, followed by the
+    ``->`` operator, so it is not counted.
+
+    Args:
+        queries: The captured queries.
+
+    Returns:
+        The SQL of each query selecting the whole column.
+    """
+    return [
+        q["sql"]
+        for q in queries
+        if re.search(r'"seldon_product"\."payload"(?!\s*->)', q["sql"])
+    ]
+
+
+class LeanObjectDetailTests(TestCase):
+    """Only each deployment head's newest flux forecast carries its grid."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """An object with three detections and two deployments.
+
+        1.0.0's flux head forecasts every detection, in order, and its
+        classification head the first. 2.0.0's flux head forecasts the third
+        detection first and the first detection a day later, so its newest
+        forecast by observation is the third detection's although the first
+        detection's was stored last. Object 8008 has only class
+        probabilities.
+        """
+        obj = RubinObject.objects.create(dia_object_id=6006)
+        detections = [
+            make_detection(obj, 60 + day, at(f"2026-11-{10 + day} 04:00:00"))
+            for day in range(3)
+        ]
+        old = make_deployment("1.0.0")
+        new = make_deployment("2.0.0")
+        cls.old_flux = [
+            make_outcome(
+                detection,
+                old,
+                FLUX,
+                "product",
+                at(f"2026-11-{10 + day} 05:00:00"),
+                payload=flux_payload(100.0 * (day + 1)),
+            )
+            for day, detection in enumerate(detections)
+        ]
+        make_outcome(detections[0], old, CLASSES, "product", at("2026-11-10 05:00:01"))
+        cls.new_third = make_outcome(
+            detections[2],
+            new,
+            FLUX,
+            "product",
+            at("2026-11-12 06:00:00"),
+            payload=flux_payload(7.0),
+        )
+        make_outcome(
+            detections[0],
+            new,
+            FLUX,
+            "product",
+            at("2026-11-13 06:00:00"),
+            payload=flux_payload(9.0),
+        )
+        classes_only = RubinObject.objects.create(dia_object_id=8008)
+        make_outcome(
+            make_detection(classes_only, 80, at("2026-11-10 04:00:00")),
+            old,
+            CLASSES,
+            "product",
+            at("2026-11-10 05:00:00"),
+        )
+
+    def series(self) -> dict[tuple[str, str], list[dict]]:
+        """Index the object's outcomes by deployment version and head.
+
+        Returns:
+            Each series' outcomes, keyed by package version and head.
+        """
+        return {
+            (s["package_version"], s["head"]): s["outcomes"]
+            for s in object_detail(6006)["series"]
+        }
+
+    def test_only_the_newest_flux_forecast_carries_its_grid(self) -> None:
+        """Every outcome is listed and every flux forecast is marked as one,
+        but only the newest carries its grid."""
+        outcomes = self.series()[("1.0.0", FLUX)]
+
+        self.assertEqual([o["dia_source_id"] for o in outcomes], [60, 61, 62])
+        self.assertEqual([o["has_flux_series"] for o in outcomes], [True] * 3)
+        self.assertIsNone(outcomes[0]["flux_series"])
+        self.assertIsNone(outcomes[1]["flux_series"])
+        self.assertEqual(outcomes[2]["flux_series"]["flux"], [300.0, 301.0])
+
+    def test_each_deployment_head_sends_its_own_newest_grid(self) -> None:
+        """2.0.0's newest forecast by observation is the third detection's,
+        though the first detection's was stored a day later."""
+        outcomes = self.series()[("2.0.0", FLUX)]
+
+        self.assertEqual([o["dia_source_id"] for o in outcomes], [60, 62])
+        self.assertIsNone(outcomes[0]["flux_series"])
+        self.assertEqual(outcomes[1]["flux_series"]["flux"], [7.0, 8.0])
+
+    def test_class_probabilities_are_kept_without_a_grid(self) -> None:
+        """The classification product still names its probabilities."""
+        (classes,) = self.series()[("1.0.0", CLASSES)]
+
+        self.assertFalse(classes["has_flux_series"])
+        self.assertIsNone(classes["flux_series"])
+        self.assertEqual(classes["probabilities"], {"SNIa": 0.8, "SNII": 0.2})
+        self.assertEqual(classes["predicted_class"], "SNIa")
+
+    def test_only_the_sent_grids_are_loaded(self) -> None:
+        """Loading every stored grid made a long-lived object's page cost
+        hundreds of MiB, so the whole payload is read once, for the grids
+        sent, and probabilities are read only from class-probabilities
+        products."""
+        with CaptureQueriesContext(connection) as queries:
+            object_detail(6006)
+
+        (loaded,) = whole_payload_queries(queries)
+        (ids,) = re.findall(r"IN \(([^)]*)\)", loaded)
+        sent = {self.old_flux[2].product.pk, self.new_third.product.pk}
+        self.assertEqual({int(i) for i in ids.split(",")}, sent)
+        lookups = [q["sql"] for q in queries if re.search(r'"payload"\s*->', q["sql"])]
+        self.assertTrue(lookups)
+        for sql in lookups:
+            self.assertRegex(sql, r'CASE WHEN .*"output_kind"')
+
+    def test_no_grid_is_loaded_for_an_object_without_flux_forecasts(self) -> None:
+        """An object with only class probabilities reads no whole payload."""
+        with CaptureQueriesContext(connection) as queries:
+            detail = object_detail(8008)
+
+        self.assertEqual(whole_payload_queries(queries), [])
+        (series,) = detail["series"]
+        self.assertEqual(series["outcomes"][0]["predicted_class"], "SNIa")
 
 
 class ObjectLightCurveTests(TestCase):
