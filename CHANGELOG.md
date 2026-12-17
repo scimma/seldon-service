@@ -8,6 +8,19 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+### Changed
+
+- `/api/v0/objects/<dia_object_id>` no longer sends every flux forecast's
+  grid. Each outcome now says whether it has a flux forecast in
+  `has_flux_series`, and `flux_series` holds the grid only for each
+  deployment head's newest flux forecast, the one the object page plots by
+  default; it is `null` for the others. Read any other forecast's grid from
+  `/api/v0/objects/<dia_object_id>/forecasts/<dia_source_id>` with the
+  `package_name`, `package_version` and `head` of its outcome. The response
+  for a long-lived object drops from tens of megabytes, and its request no
+  longer loads every stored grid; the object page fetches an earlier
+  forecast's grid when it is ticked.
+
 ## [0.4.1] - 2026-12-17
 
 ### Fixed
