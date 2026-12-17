@@ -254,6 +254,16 @@ def flux_payload(first: float) -> dict:
     return {**FLUX_PAYLOAD, "flux": [first, first + 1.0]}
 
 
+#: A key lookup on products' payload column.
+PAYLOAD_LOOKUP = re.compile(r'"seldon_product"\."payload"\s*->')
+
+#: The same lookup, only taken when the product holds class probabilities.
+GUARDED_LOOKUP = re.compile(
+    r'CASE WHEN \(?"seldon_product"\."output_kind" = [^)]*?\)? THEN '
+    r'\(?"seldon_product"\."payload"\s*->'
+)
+
+
 def whole_payload_queries(queries: CaptureQueriesContext) -> list[str]:
     """Find the queries that select products' whole payload column.
 
@@ -383,10 +393,12 @@ class LeanObjectDetailTests(TestCase):
         (ids,) = re.findall(r"IN \(([^)]*)\)", loaded)
         sent = {self.old_flux[2].product.pk, self.new_third.product.pk}
         self.assertEqual({int(i) for i in ids.split(",")}, sent)
-        lookups = [q["sql"] for q in queries if re.search(r'"payload"\s*->', q["sql"])]
+        lookups = [q["sql"] for q in queries if PAYLOAD_LOOKUP.search(q["sql"])]
         self.assertTrue(lookups)
         for sql in lookups:
-            self.assertRegex(sql, r'CASE WHEN .*"output_kind"')
+            self.assertEqual(
+                len(GUARDED_LOOKUP.findall(sql)), len(PAYLOAD_LOOKUP.findall(sql)), sql
+            )
 
     def test_no_grid_is_loaded_for_an_object_without_flux_forecasts(self) -> None:
         """An object with only class probabilities reads no whole payload."""
