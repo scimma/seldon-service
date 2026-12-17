@@ -347,6 +347,57 @@ def object_detail(dia_object_id: int) -> dict[str, Any] | None:
     }
 
 
+def forecast_grid(
+    dia_object_id: int,
+    dia_source_id: int,
+    package_name: str,
+    package_version: str,
+    head: str,
+) -> dict[str, Any] | None:
+    """Give one flux forecast's grid, which the object detail may not carry.
+
+    The detection, deployment and head name at most one outcome. A retired
+    deployment's forecast is still given, as the object detail lists it.
+
+    Args:
+        dia_object_id: Rubin's ``diaObjectId``.
+        dia_source_id: The forecast detection's ``diaSourceId``.
+        package_name: The deployment's package name.
+        package_version: The deployment's package version.
+        head: The head's name.
+
+    Returns:
+        The forecast's identifiers, its deployment label, and its flux
+        series (see ``flux_series``); ``None`` when the object has no such
+        detection, or the deployment head no flux forecast for it.
+    """
+    claim = (
+        OutcomeClaim.objects.filter(
+            detection__rubin_object__dia_object_id=dia_object_id,
+            detection__dia_source_id=dia_source_id,
+            deployment__package_name=package_name,
+            deployment__package_version=package_version,
+            head=head,
+            state="product",
+            product__output_kind=OutputKind.FLUX_SERIES,
+        )
+        .select_related("deployment", "product")
+        .defer("product__light_curve")
+        .first()
+    )
+    if claim is None:
+        return None
+    return {
+        "dia_object_id": dia_object_id,
+        "dia_source_id": dia_source_id,
+        "package_name": package_name,
+        "package_version": package_version,
+        "head": head,
+        "deployment": deployment_label(package_name, package_version),
+        "flux_series": flux_series(claim.product),
+    }
+
+
 def object_light_curve(dia_object_id: int) -> dict[str, Any]:
     """List an object's stored measurements.
 

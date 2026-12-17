@@ -15,7 +15,12 @@ from django.test import TestCase, override_settings
 
 from seldon.api.guard import run_guarded
 from seldon.comparison.refresh import refresh_all
-from seldon.models import IntakeLagCount, LightCurvePoint, RubinObject
+from seldon.models import (
+    IntakeLagCount,
+    LightCurvePoint,
+    ModelDeployment,
+    RubinObject,
+)
 from seldon.tests.test_alert_report import (
     CLASSES,
     FLUX,
@@ -209,6 +214,159 @@ class ObjectEndpointTests(ApiTestCase):
 
         self.assertIsNone(found["latest_outcome_at"])
         self.assertEqual(found["products"], 0)
+
+
+class ForecastEndpointTests(ApiTestCase):
+    """``objects/<dia_object_id>/forecasts/<dia_source_id>``."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Add an object with two flux forecasts from one deployment and one
+        from a retired deployment.
+
+        Object 3030's first detection is forecast by 1.0.0 and by the
+        retired 0.9.0, its second by 1.0.0 only.
+        """
+        super().setUpTestData()
+        obj = RubinObject.objects.create(dia_object_id=3030)
+        first = make_detection(obj, 301, at("2026-11-13 13:00:00"))
+        second = make_detection(obj, 302, at("2026-11-14 13:00:00"))
+        current = ModelDeployment.objects.get(package_version="1.0.0")
+        retired = make_deployment("0.9.0", retired=True)
+        for detection, deployment, first_flux in (
+            (first, current, 1.0),
+            (second, current, 2.0),
+            (first, retired, 9.0),
+        ):
+            make_outcome(
+                detection,
+                deployment,
+                FLUX,
+                "product",
+                at("2026-11-14 15:00:00"),
+                payload={**FLUX_PAYLOAD, "flux": [first_flux, first_flux]},
+            )
+
+    def forecast(
+        self,
+        dia_object_id: Any,
+        dia_source_id: Any,
+        version: str = "1.0.0",
+        head: str = FLUX,
+        **params: str,
+    ) -> HttpResponse:
+        """Request one forecast's grid.
+
+        Args:
+            dia_object_id: The object's id in the path.
+            dia_source_id: The detection's id in the path.
+            version: The package version.
+            head: The head's name.
+            **params: Query parameters replacing the defaults.
+
+        Returns:
+            The response.
+        """
+        query = {
+            "package_name": REFERENCE,
+            "package_version": version,
+            "head": head,
+            **params,
+        }
+        return get(
+            self.client, f"objects/{dia_object_id}/forecasts/{dia_source_id}", **query
+        )
+
+    def assert_not_found(self, response: HttpResponse) -> None:
+        """Check a response is 404 ``forecast_not_found``.
+
+        Args:
+            response: The response.
+        """
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["error"]["code"], "forecast_not_found")
+
+    def test_grid_matches_the_one_the_object_response_sends(self) -> None:
+        """The newest forecast's grid on its own equals the grid the object
+        response carries for it, with the forecast's identifiers."""
+        detail = get(self.client, f"objects/{BIG_ID}").json()
+        sent = detail["series"][0]["outcomes"][0]["flux_series"]
+
+        response = self.forecast(BIG_ID, 11)
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["api_status"], "unstable")
+        self.assertEqual(body["flux_series"], sent)
+        self.assertEqual(
+            (body["dia_object_id"], body["dia_source_id"], body["head"]),
+            (str(BIG_ID), "11", FLUX),
+        )
+        self.assertEqual(
+            (body["package_name"], body["package_version"], body["deployment"]),
+            (REFERENCE, "1.0.0", f"{REFERENCE} 1.0.0"),
+        )
+
+    def test_older_forecast_gives_its_own_grid(self) -> None:
+        """The first detection's forecast, which the object response does
+        not carry, is served on its own."""
+        detail = get(self.client, "objects/3030").json()
+        (current,) = [s for s in detail["series"] if s["package_version"] == "1.0.0"]
+        self.assertIsNone(current["outcomes"][0]["flux_series"])
+
+        body = self.forecast(3030, 301).json()
+
+        self.assertEqual(body["flux_series"]["flux"], [1.0, 1.0])
+
+    def test_retired_deployment_forecast_is_served(self) -> None:
+        """A retired deployment's forecast is still served."""
+        body = self.forecast(3030, 301, version="0.9.0").json()
+
+        self.assertEqual(body["flux_series"]["flux"], [9.0, 9.0])
+
+    def test_outcome_without_a_flux_forecast_is_not_found(self) -> None:
+        """Class probabilities and a refusal have no grid to give."""
+        self.assert_not_found(self.forecast(BIG_ID, 11, version="2.0.0", head=CLASSES))
+        self.assert_not_found(self.forecast(BIG_ID, 12))
+
+    def test_forecast_that_does_not_exist_is_not_found(self) -> None:
+        """An unknown version, an unknown object, and a detection of another
+        object each give 404."""
+        self.assert_not_found(self.forecast(BIG_ID, 11, version="3.0.0"))
+        self.assert_not_found(self.forecast(999, 11))
+        self.assert_not_found(self.forecast(BIG_ID, 301))
+
+    def test_missing_or_empty_parameter_is_a_bad_parameter(self) -> None:
+        """Each of the three names must be given and not empty."""
+        for name in ("package_name", "package_version", "head"):
+            for value in (None, ""):
+                with self.subTest(name=name, value=value):
+                    path = f"objects/{BIG_ID}/forecasts/11"
+                    query = {
+                        "package_name": REFERENCE,
+                        "package_version": "1.0.0",
+                        "head": FLUX,
+                    }
+                    if value is None:
+                        del query[name]
+                    else:
+                        query[name] = value
+
+                    response = get(self.client, path, **query)
+
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(
+                        response.json()["error"]["code"], "invalid_parameter"
+                    )
+
+    def test_identifier_that_is_not_a_number_is_a_bad_parameter(self) -> None:
+        """Both path ids must be decimal integers."""
+        for object_id, source_id in (("abc", "11"), (str(BIG_ID), "x")):
+            with self.subTest(object_id=object_id, source_id=source_id):
+                response = self.forecast(object_id, source_id)
+
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()["error"]["code"], "invalid_parameter")
 
 
 class NightEndpointTests(ApiTestCase):

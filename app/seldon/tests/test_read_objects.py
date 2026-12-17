@@ -12,7 +12,12 @@ from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 
 from seldon.models import LightCurvePoint, RubinObject
-from seldon.read.objects import object_detail, object_light_curve, recent_objects
+from seldon.read.objects import (
+    forecast_grid,
+    object_detail,
+    object_light_curve,
+    recent_objects,
+)
 from seldon.tests.test_alert_report import (
     CLASSES,
     FLUX,
@@ -207,6 +212,23 @@ class ObjectDetailTests(TestCase):
         (classes,) = [o for o in self.outcomes() if o["head"] == CLASSES]
 
         self.assertFalse(classes["has_flux_series"])
+
+    def test_one_forecast_grid_is_given_in_the_light_curve_unit(self) -> None:
+        """2.0.0's forecast at a zero point of 26.4, read on its own, is
+        converted to nJy like the object detail's."""
+        found = forecast_grid(3003, 31, REFERENCE, "2.0.0", FLUX)
+
+        self.assertEqual(found["deployment"], f"{REFERENCE} 2.0.0")
+        for got, want in zip(found["flux_series"]["flux"], [1e4, 2e4]):
+            self.assertAlmostEqual(got, want, places=6)
+        self.assertEqual(found["flux_series"]["payload_zero_point"], 26.4)
+
+    def test_one_forecast_grid_needs_a_flux_product(self) -> None:
+        """A failure, class probabilities, and another object's detection
+        have no grid."""
+        self.assertIsNone(forecast_grid(3003, 33, REFERENCE, "1.0.0", FLUX))
+        self.assertIsNone(forecast_grid(3003, 31, REFERENCE, "2.0.0", CLASSES))
+        self.assertIsNone(forecast_grid(4004, 31, REFERENCE, "1.0.0", FLUX))
 
     def test_detail_includes_the_light_curve(self) -> None:
         """The detail carries the object's own light curve."""

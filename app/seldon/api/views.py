@@ -7,6 +7,12 @@ names them); a missing ``to_night`` is the current night and a missing
 ``from_night`` reaches back the endpoint's default number of nights. A
 range may span at most 31 nights. Lists page with ``limit`` (at most 200;
 larger values are lowered to 200) and ``offset``, and report their total.
+
+An object's detail carries the flux grid of only each deployment head's
+newest flux forecast. Any other is read from
+``objects/<dia_object_id>/forecasts/<dia_source_id>`` with the
+``package_name``, ``package_version`` and ``head`` that name it, all
+three required.
 """
 
 import re
@@ -19,7 +25,12 @@ from seldon.api.guard import ApiError, api_endpoint, api_response
 from seldon.models import night_of
 from seldon.read.comparison import stored_comparison
 from seldon.read.nights import nightly_summary
-from seldon.read.objects import object_detail, recent_objects, search_objects
+from seldon.read.objects import (
+    forecast_grid,
+    object_detail,
+    recent_objects,
+    search_objects,
+)
 
 #: Nights the object list covers by default: the last 3.
 OBJECT_NIGHTS = 3
@@ -72,6 +83,25 @@ def _identifier(value: str, name: str) -> int:
     if not DECIMAL.fullmatch(value) or int(value) > MAX_IDENTIFIER:
         raise _invalid(name, "a decimal integer below 2^63")
     return int(value)
+
+
+def _required_text(request: HttpRequest, name: str) -> str:
+    """Read a query parameter that must be given and not empty.
+
+    Args:
+        request: The request.
+        name: The parameter's name.
+
+    Returns:
+        Its value.
+
+    Raises:
+        ApiError: If it is missing or empty.
+    """
+    value = request.GET.get(name, "")
+    if not value:
+        raise _invalid(name, "given and not empty")
+    return value
 
 
 def _night(value: str, name: str) -> date:
@@ -210,6 +240,44 @@ def object_page(request: HttpRequest, dia_object_id: str) -> HttpResponse:
         raise ApiError(
             "object_not_found",
             f"No object with diaObjectId {dia_object_id} has been received.",
+            status=404,
+        )
+    return api_response(found)
+
+
+@api_endpoint
+def forecast(
+    request: HttpRequest, dia_object_id: str, dia_source_id: str
+) -> HttpResponse:
+    """Give one flux forecast's grid.
+
+    Args:
+        request: The request, naming the forecast's ``package_name``,
+            ``package_version`` and ``head``.
+        dia_object_id: The ``diaObjectId`` from the path.
+        dia_source_id: The forecast detection's ``diaSourceId`` from the
+            path.
+
+    Returns:
+        The forecast's identifiers and flux series.
+
+    Raises:
+        ApiError: ``invalid_parameter`` (400) for an unreadable id or a
+            missing name, ``forecast_not_found`` (404) when there is no
+            such flux forecast.
+    """
+    object_id = _identifier(dia_object_id, "dia_object_id")
+    source_id = _identifier(dia_source_id, "dia_source_id")
+    names = [
+        _required_text(request, name)
+        for name in ("package_name", "package_version", "head")
+    ]
+    found = forecast_grid(object_id, source_id, *names)
+    if found is None:
+        raise ApiError(
+            "forecast_not_found",
+            f"Object {dia_object_id} has no flux forecast for diaSourceId "
+            f"{dia_source_id} from that deployment head.",
             status=404,
         )
     return api_response(found)

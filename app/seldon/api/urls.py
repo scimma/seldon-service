@@ -9,6 +9,11 @@ app_name = "api"
 urlpatterns = [
     path("objects", views.objects, name="objects"),
     path("objects/<str:dia_object_id>", views.object_page, name="object"),
+    path(
+        "objects/<str:dia_object_id>/forecasts/<str:dia_source_id>",
+        views.forecast,
+        name="forecast",
+    ),
     path("comparison", views.comparison, name="comparison"),
     path("nights", views.nights, name="nights"),
     path("nights/<str:night_name>", views.night, name="night"),
