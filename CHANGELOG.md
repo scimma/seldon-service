@@ -19,7 +19,7 @@ and publishes the images (see `docs/guides/releasing.md`).
   `package_name`, `package_version` and `head` of its outcome. The response
   for a long-lived object drops from tens of megabytes, and its request no
   longer loads every stored grid; the object page fetches an earlier
-  forecast's grid when it is ticked.
+  forecast's grid when it is ticked (#49).
 
 ## [0.4.1] - 2026-12-17
 
