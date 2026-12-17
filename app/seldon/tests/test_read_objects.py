@@ -5,7 +5,9 @@ check the plain dictionaries the queries return. These need the compose
 ``db`` service; run them with ``run/seldonctl slim_dev test``.
 """
 
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 
 from seldon.models import LightCurvePoint, RubinObject
 from seldon.read.objects import object_detail, object_light_curve, recent_objects
@@ -135,6 +137,19 @@ class ObjectDetailTests(TestCase):
         self.assertEqual(refusal["message"], "no usable observations")
         self.assertIsNone(refusal["flux_series"])
         self.assertIsNone(refusal["probabilities"])
+
+    def test_stored_input_light_curves_are_not_loaded(self) -> None:
+        """Each product keeps the light curve its package was given, which
+        the object page never shows. Loading them for an object with a few
+        hundred detections took the web container past its memory limit,
+        so the detail must not select that column."""
+        with CaptureQueriesContext(connection) as queries:
+            object_detail(3003)
+
+        loaded = [
+            q["sql"] for q in queries if '"seldon_product"."light_curve"' in q["sql"]
+        ]
+        self.assertEqual(loaded, [])
 
     def test_flux_series_is_given_in_the_light_curve_unit(self) -> None:
         """A forecast at the nJy zero point is unchanged; one at 26.4 is five

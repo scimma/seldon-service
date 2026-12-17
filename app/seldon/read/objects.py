@@ -164,10 +164,13 @@ def _object_records(
     ).values_list("detection_id", "broker"):
         brokers[detection_id].append(broker)
 
+    # A product's stored input light curve is never shown here, and for a
+    # long-lived object those curves add up to far more than the outcomes.
     claims: dict[int, list[OutcomeClaim]] = defaultdict(list)
     for claim in (
         OutcomeClaim.objects.filter(detection__in=detections, state__in=SETTLED)
         .select_related("deployment", "product", "refusal", "failure")
+        .defer("product__light_curve")
         .order_by("pk")
     ):
         claims[claim.detection_id].append(claim)
