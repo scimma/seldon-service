@@ -50,6 +50,8 @@ A pinned release of a model, shipped by the team that owns it, that implements t
 ### Data packet
 The standardized per-object input the service sends a model package: photometry with each point's survey and band identity, time, flux, flux error and zero point, plus scalar metadata.
 
+The service keeps the packet each product was computed from alongside that product, so a product can be traced to its exact input. Because it holds the whole light curve so far, the stored packets of a long-lived object add up to far more than its products; pages that show products do not read them.
+
 ### Decoder head
 One product a model package can produce from an object, such as a flux forecast at requested times and bands, class probabilities, or redshift. A package **declares** its heads; a declared head runs on live alerts only once an operator has **enabled** it for that model version.
 
