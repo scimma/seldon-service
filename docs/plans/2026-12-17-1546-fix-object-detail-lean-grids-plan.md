@@ -319,3 +319,19 @@ stateDiagram-v2
 - No dead-end or experimental code from abandoned approaches remains in the diff.
 - This plan and `docs/grounding/object-detail-lean-grids.md` are committed in the same PR as their own `docs:` commit.
 - The PR is open on `scimma/seldon-service` from the `bot` remote; until the maintainer merges it, the merge is pending, and the release, DEV bump and post-deploy check follow.
+
+---
+
+## Post-deploy Results
+
+Shipped in scimma/seldon-service#49, released as v0.5.0 (#50), and deployed
+to DEV by ncsa-caps-rse/seldon-k8s-gitops!22. Checked on 2026-12-18 against
+object `313853517410336842` (795 outcomes, 265 of them flux forecasts).
+
+| Check | Result |
+|---|---|
+| Post-deploy DEV check | Object page 200. `/api/v0/objects/313853517410336842` 200, 1.4 MB, 0.7 s, carrying grids for 2 of the 265 flux forecasts (the newest of each deployment). One older forecast from `/forecasts/171303963714387990` 200, 182 KB, 0.2 s. Web restarts 0. |
+| Post-deploy browser timing | Default plot visible 1.53 s after navigation from a fresh browser session, then 0.68 s and 0.55 s on two reloads; the object API call inside the page took 0.29 to 0.36 s. Timed with a headless browser, measuring until the plot held its traces. |
+
+Both are within the Verification Contract's bounds. Before the change this
+object's page answered 502 on DEV.
