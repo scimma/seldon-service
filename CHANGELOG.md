@@ -8,6 +8,8 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-18
+
 ### Changed
 
 - The Nights page, `/api/v0/nights` and `/api/v0/nights/<night>` read each
