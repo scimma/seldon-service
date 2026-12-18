@@ -4,11 +4,14 @@
  * failed and still owed, with the median and 90th-percentile time from
  * alert publication to a stored forecast. Each night links to its own
  * page, which shows the same figures from the single-night API call.
+ * A background job stores each night's figures; a night it has not stored
+ * yet shows its alerts and "Pending", and the page says when the stored
+ * figures were last confirmed up to date.
  */
 "use strict";
 
 (() => {
-  const { fetchApi, el, message, num } = seldon;
+  const { fetchApi, el, message, num, utc } = seldon;
 
   const status = document.getElementById("nights");
   const definition = document.getElementById("definition");
@@ -30,6 +33,24 @@
     for (const h of night.heads) entry(h).counts = h;
     for (const l of night.latency) entry(l).latency = l;
     return Array.from(found.values());
+  }
+
+  /**
+   * Make a night's name and alert-count cells.
+   *
+   * @param {Object} night - One night from the API.
+   * @param {Array<string>} brokers - The broker columns, in order.
+   * @param {number} span - How many rows the cells span.
+   * @returns {Array<Element>} The cells.
+   */
+  function alertCells(night, brokers, span) {
+    return [
+      el("th", { scope: "row", rowspan: span }, [
+        oneNight ? night.night : el("a", { href: "/nights/" + encodeURIComponent(night.night), text: night.night }),
+      ]),
+      ...brokers.map((b) => el("td", { rowspan: span, text: num(night.alerts.brokers[b] || 0) })),
+      el("td", { rowspan: span, text: num(night.alerts.all) }),
+    ];
   }
 
   /**
@@ -56,14 +77,19 @@
     const body = el("tbody");
     const ordered = nights.slice().sort((a, b) => b.night.localeCompare(a.night));
     for (const night of ordered) {
+      if (night.pending) {
+        body.append(
+          el("tr", {}, [
+            ...alertCells(night, brokers, 1),
+            el("td", { colspan: 9, class: "subtle", text: "Pending: not summarized yet" }),
+          ])
+        );
+        continue;
+      }
       const heads = headsOf(night);
       const span = Math.max(1, heads.length);
       const nightCells = [
-        el("th", { scope: "row", rowspan: span }, [
-          oneNight ? night.night : el("a", { href: "/nights/" + encodeURIComponent(night.night), text: night.night }),
-        ]),
-        ...brokers.map((b) => el("td", { rowspan: span, text: num(night.alerts.brokers[b] || 0) })),
-        el("td", { rowspan: span, text: num(night.alerts.all) }),
+        ...alertCells(night, brokers, span),
         el("td", { rowspan: span, text: num(night.detections.owed) }),
         el("td", { rowspan: span, text: num(night.detections.missed) }),
       ];
@@ -102,9 +128,17 @@
     }
     const nights = oneNight ? [found.body] : found.body.nights;
     definition.querySelector("p").textContent = found.body.definition;
+    definition.append(
+      el("p", {
+        class: "subtle",
+        text: found.body.checked_at
+          ? "Summaries checked " + utc(found.body.checked_at) + "."
+          : "Summaries are still being built; check back in a few minutes.",
+      })
+    );
     definition.hidden = false;
     const quiet = nights.every((n) =>
-        n.alerts.all === 0 && n.detections.owed === 0 && n.detections.missed === 0 && n.heads.length === 0 && n.latency.length === 0);
+        !n.pending && n.alerts.all === 0 && n.detections.owed === 0 && n.detections.missed === 0 && n.heads.length === 0 && n.latency.length === 0);
     if (quiet) {
       message(status, oneNight ? "No alerts or forecasts on this night." : "No alerts or forecasts in these nights.");
       return;
