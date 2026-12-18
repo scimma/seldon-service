@@ -9,7 +9,8 @@ from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
 
-from django.db.models import Count, Max
+from django.db.models import Case, Count, JSONField, Max, When
+from django.db.models.fields.json import KeyTransform
 from seldon_model_contract import OutputKind
 
 from seldon.domain.intake.light_curve import LSST_ZERO_POINT
@@ -35,19 +36,17 @@ from seldon.read import (
 )
 
 
-def predicted_class(product: Product) -> str | None:
+def predicted_class(probabilities: dict[str, float] | None) -> str | None:
     """Name the most probable class of a class-probabilities product.
 
     Args:
-        product: The product.
+        probabilities: The product's class probabilities, or ``None`` for a
+            product of another kind.
 
     Returns:
-        The class with the highest probability, or ``None`` for a product of
-        another kind or with no probabilities.
+        The class with the highest probability, or ``None`` when there are
+        no probabilities.
     """
-    if product.output_kind != OutputKind.CLASS_PROBABILITIES:
-        return None
-    probabilities = (product.payload or {}).get("probabilities") or {}
     return max(probabilities, key=probabilities.get) if probabilities else None
 
 
@@ -55,7 +54,8 @@ def outcome_fields(claim: OutcomeClaim) -> dict[str, Any]:
     """Describe one settled outcome.
 
     Args:
-        claim: The claim, with its deployment and outcome loaded.
+        claim: The claim, with its deployment and outcome loaded and its
+            class ``probabilities`` annotated (see ``_settled_claims``).
 
     Returns:
         Its kind, deployment, head, stored time, release, and, for a
@@ -80,7 +80,7 @@ def outcome_fields(claim: OutcomeClaim) -> dict[str, Any]:
     if isinstance(outcome, Product):
         fields["output_kind"] = outcome.output_kind
         fields["caveats"] = [caveat.get("code") for caveat in outcome.caveats]
-        fields["predicted_class"] = predicted_class(outcome)
+        fields["predicted_class"] = predicted_class(claim.probabilities)
     elif isinstance(outcome, HeadRefusal):
         fields["code"] = outcome.code
         fields["message"] = outcome.message
@@ -118,34 +118,71 @@ def flux_series(product: Product) -> dict[str, Any] | None:
 def _detail_fields(claim: OutcomeClaim) -> dict[str, Any]:
     """Describe what an object page shows of an outcome beyond the report.
 
+    The flux series itself is left empty: ``object_detail`` fills it in for
+    the forecasts it sends.
+
     Args:
-        claim: The claim, with its deployment and outcome loaded.
+        claim: The claim, with its deployment and outcome loaded and its
+            class ``probabilities`` annotated.
 
     Returns:
-        The deployment label, the flux series and class probabilities of a
-        product of those kinds (``None`` otherwise), and the caveats with
-        their details.
+        The deployment label, whether the outcome has a flux series, the
+        class probabilities of a class-probabilities product (``None``
+        otherwise), and the caveats with their details.
     """
     outcome = settled_outcome(claim)
     fields: dict[str, Any] = {
         "deployment": deployment_label(
             claim.deployment.package_name, claim.deployment.package_version
         ),
+        "has_flux_series": False,
         "flux_series": None,
         "probabilities": None,
         "caveat_details": [],
     }
     if isinstance(outcome, Product):
-        fields["flux_series"] = flux_series(outcome)
-        if outcome.output_kind == OutputKind.CLASS_PROBABILITIES:
-            fields["probabilities"] = (outcome.payload or {}).get("probabilities")
+        fields["has_flux_series"] = outcome.output_kind == OutputKind.FLUX_SERIES
+        fields["probabilities"] = claim.probabilities
         fields["caveat_details"] = outcome.caveats
     return fields
 
 
+def _settled_claims(**filters: Any) -> Any:
+    """Query settled claims with their outcomes, but not their payloads.
+
+    A product's stored input light curve is never shown, and its payload
+    holds a whole flux grid for a flux forecast; for a long-lived object
+    both add up to far more than the outcomes. Only the class
+    probabilities are read from the payload, and only for products of
+    that kind: Postgres decompresses a whole ``jsonb`` value to read one
+    key, so an unconditional lookup would still unpack every grid.
+
+    Args:
+        **filters: Filters on the claims.
+
+    Returns:
+        The claims, each with its outcome loaded and its ``probabilities``
+        annotated (``None`` unless it is a class-probabilities product).
+    """
+    probabilities = Case(
+        When(
+            product__output_kind=OutputKind.CLASS_PROBABILITIES,
+            then=KeyTransform("probabilities", "product__payload"),
+        ),
+        default=None,
+        output_field=JSONField(),
+    )
+    return (
+        OutcomeClaim.objects.filter(state__in=SETTLED, **filters)
+        .select_related("deployment", "product", "refusal", "failure")
+        .defer("product__light_curve", "product__payload")
+        .annotate(probabilities=probabilities)
+    )
+
+
 def _object_records(
     rubin_object: RubinObject, detailed: bool
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[tuple[dict[str, Any], int | None]], list[dict[str, Any]]]:
     """Collect one object's outcomes and its detections without one.
 
     Args:
@@ -154,8 +191,9 @@ def _object_records(
             report (see ``_detail_fields``).
 
     Returns:
-        The outcome records in observation order, then stored order; and
-        the detections with no outcome yet.
+        Each outcome record, in observation order, then stored order, paired
+        with the id of the product behind it (``None`` for a refusal or
+        failure); and the detections with no outcome yet.
     """
     detections = list(rubin_object.detections.order_by("observed_mjd", "dia_source_id"))
     brokers: dict[int, list[str]] = defaultdict(list)
@@ -164,18 +202,11 @@ def _object_records(
     ).values_list("detection_id", "broker"):
         brokers[detection_id].append(broker)
 
-    # A product's stored input light curve is never shown here, and for a
-    # long-lived object those curves add up to far more than the outcomes.
     claims: dict[int, list[OutcomeClaim]] = defaultdict(list)
-    for claim in (
-        OutcomeClaim.objects.filter(detection__in=detections, state__in=SETTLED)
-        .select_related("deployment", "product", "refusal", "failure")
-        .defer("product__light_curve")
-        .order_by("pk")
-    ):
+    for claim in _settled_claims(detection__in=detections).order_by("pk"):
         claims[claim.detection_id].append(claim)
 
-    records = []
+    records: list[tuple[dict[str, Any], int | None]] = []
     unresolved = []
     for detection in detections:
         observed = mjd_to_utc(detection.observed_mjd)
@@ -196,7 +227,10 @@ def _object_records(
             record = {**common, **outcome_fields(claim), "qualifying_event": event}
             if detailed:
                 record.update(_detail_fields(claim))
-            records.append(record)
+            outcome = settled_outcome(claim)
+            records.append(
+                (record, outcome.pk if isinstance(outcome, Product) else None)
+            )
     return records, unresolved
 
 
@@ -249,11 +283,11 @@ def object_report(dia_object_id: int) -> dict[str, Any] | None:
     rubin_object = _find_object(dia_object_id)
     if rubin_object is None:
         return None
-    records, unresolved = _object_records(rubin_object, detailed=False)
+    paired, unresolved = _object_records(rubin_object, detailed=False)
     return {
         "dia_object_id": rubin_object.dia_object_id,
         "qualifying_event": _qualifying_event(rubin_object),
-        "records": records,
+        "records": [record for record, _ in paired],
         "unresolved_detections": unresolved,
     }
 
@@ -263,9 +297,11 @@ def object_detail(dia_object_id: int) -> dict[str, Any] | None:
 
     Outcomes are grouped into one series per deployment and head, each
     labeled with the deployment's package name and version. Within a
-    series, outcomes are in observation order, then stored order. A
-    refused or failed detection has no flux series or probabilities; its
-    refusal code and message, or failure reason, stand in their place.
+    series, outcomes are in observation order, then stored order. Every
+    outcome says whether it has a flux series, but only the last one that
+    has, the series' newest flux forecast, carries it. A refused or failed detection has no flux series or
+    probabilities; its refusal code and message, or failure reason, stand
+    in their place.
 
     Args:
         dia_object_id: Rubin's ``diaObjectId``.
@@ -278,11 +314,20 @@ def object_detail(dia_object_id: int) -> dict[str, Any] | None:
     rubin_object = _find_object(dia_object_id)
     if rubin_object is None:
         return None
-    records, unresolved = _object_records(rubin_object, detailed=True)
+    paired, unresolved = _object_records(rubin_object, detailed=True)
     grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
-    for record in records:
+    newest: dict[tuple[str, str, str], tuple[dict[str, Any], int]] = {}
+    for record, product_id in paired:
         key = (record["package_name"], record["package_version"], record["head"])
         grouped[key].append(record)
+        if record["has_flux_series"]:
+            newest[key] = (record, product_id)
+    sent = {product_id: record for record, product_id in newest.values()}
+    if sent:
+        for product in Product.objects.filter(pk__in=sent).only(
+            "output_kind", "payload"
+        ):
+            sent[product.pk]["flux_series"] = flux_series(product)
     series = [
         {
             "deployment": deployment_label(name, version),
@@ -299,6 +344,57 @@ def object_detail(dia_object_id: int) -> dict[str, Any] | None:
         "light_curve": object_light_curve(rubin_object.dia_object_id),
         "series": series,
         "unresolved_detections": unresolved,
+    }
+
+
+def forecast_grid(
+    dia_object_id: int,
+    dia_source_id: int,
+    package_name: str,
+    package_version: str,
+    head: str,
+) -> dict[str, Any] | None:
+    """Give one flux forecast's grid, which the object detail may not carry.
+
+    The detection, deployment and head name at most one outcome. A retired
+    deployment's forecast is still given, as the object detail lists it.
+
+    Args:
+        dia_object_id: Rubin's ``diaObjectId``.
+        dia_source_id: The forecast detection's ``diaSourceId``.
+        package_name: The deployment's package name.
+        package_version: The deployment's package version.
+        head: The head's name.
+
+    Returns:
+        The forecast's identifiers, its deployment label, and its flux
+        series (see ``flux_series``); ``None`` when the object has no such
+        detection, or the deployment head no flux forecast for it.
+    """
+    claim = (
+        OutcomeClaim.objects.filter(
+            detection__rubin_object__dia_object_id=dia_object_id,
+            detection__dia_source_id=dia_source_id,
+            deployment__package_name=package_name,
+            deployment__package_version=package_version,
+            head=head,
+            state=OutcomeClaim.State.PRODUCT,
+            product__output_kind=OutputKind.FLUX_SERIES,
+        )
+        .select_related("deployment", "product")
+        .defer("product__light_curve")
+        .first()
+    )
+    if claim is None:
+        return None
+    return {
+        "dia_object_id": dia_object_id,
+        "dia_source_id": dia_source_id,
+        "package_name": package_name,
+        "package_version": package_version,
+        "head": head,
+        "deployment": deployment_label(package_name, package_version),
+        "flux_series": flux_series(claim.product),
     }
 
 

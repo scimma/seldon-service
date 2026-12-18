@@ -6,7 +6,9 @@
  *
  * By default the most recent outcome of each deployment head is selected,
  * and its most recent flux forecast when a refusal or failure came later;
- * the list of forecasts by detection time toggles any other one on.
+ * the list of forecasts by detection time toggles any other one on. The
+ * object detail carries only those default flux forecasts' grids; any other
+ * is fetched when its forecast is ticked, and kept for the visit.
  * Bands differ by marker shape and color; deployments by line dash.
  */
 "use strict";
@@ -54,7 +56,7 @@
   function outcomeKind(outcome) {
     if (outcome.kind === "refusal") return "Refused (" + outcome.code + ")";
     if (outcome.kind === "failure") return "Failed";
-    if (outcome.flux_series) return "Flux forecast";
+    if (outcome.has_flux_series) return "Flux forecast";
     if (outcome.probabilities) return "Class probabilities";
     return "Product (" + (outcome.output_kind || "unknown kind") + ")";
   }
@@ -178,9 +180,21 @@
     } else if (o.kind === "failure") {
       parts.push(el("p", { class: "refusal", text: "Failed: " + (o.reason || "no reason recorded") }));
     } else {
-      if (o.flux_series) {
-        const bands = Array.from(new Set(o.flux_series.bands.map(bandOf))).join(", ");
-        parts.push(el("p", { text: "Flux forecast in bands " + bands + ", shown on the plot." }));
+      if (o.has_flux_series) {
+        if (entry.grid === "loaded") {
+          const bands = Array.from(new Set(o.flux_series.bands.map(bandOf))).join(", ");
+          parts.push(el("p", { text: "Flux forecast in bands " + bands + ", shown on the plot." }));
+        } else if (entry.grid === "failed") {
+          parts.push(
+            el("p", {
+              class: "message error",
+              role: "alert",
+              text: "The flux forecast could not be loaded. " + entry.error + " Untick it and tick it again to retry.",
+            })
+          );
+        } else {
+          parts.push(el("p", { class: "subtle", text: "Loading the flux forecast..." }));
+        }
       }
       if (o.probabilities) {
         const ranked = Object.entries(o.probabilities).sort((a, b) => b[1] - a[1]);
@@ -192,7 +206,7 @@
           )
         );
       }
-      if (!o.flux_series && !o.probabilities) {
+      if (!o.has_flux_series && !o.probabilities) {
         parts.push(el("p", { text: "Product of kind " + (o.output_kind || "unknown") + "." }));
       }
     }
@@ -224,14 +238,22 @@
       }
       let lastFlux = -1;
       series.outcomes.forEach((outcome, k) => {
-        if (outcome.flux_series) lastFlux = k;
+        if (outcome.has_flux_series) lastFlux = k;
       });
       series.outcomes.forEach((outcome, k) => {
         entries.push({
           key: s + ":" + k,
           deployment: series.deployment,
+          packageName: series.package_name,
+          packageVersion: series.package_version,
           head: series.head,
           outcome: outcome,
+          // Whether the flux grid is here: "loaded", or "idle", "loading" or
+          // "failed" for one the object detail did not carry. Each request
+          // takes the next generation, so a reply to an earlier one is dropped.
+          grid: outcome.flux_series ? "loaded" : "idle",
+          generation: 0,
+          error: "",
           // The newest outcome, and the newest flux forecast if a refusal or
           // failure came after it, so the plot still shows a forecast.
           latest: k === series.outcomes.length - 1 || k === lastFlux,
@@ -259,8 +281,35 @@
       })
     );
 
+    /**
+     * Fetch the flux grid of a selected forecast the object detail did not
+     * carry, then redraw.
+     *
+     * @param {Object} entry - The forecast entry.
+     */
+    async function loadGrid(entry) {
+      const generation = ++entry.generation;
+      entry.grid = "loading";
+      const found = await fetchApi(
+        "objects/" + encodeURIComponent(diaObjectId) + "/forecasts/" + encodeURIComponent(entry.outcome.dia_source_id),
+        { package_name: entry.packageName, package_version: entry.packageVersion, head: entry.head }
+      );
+      if (generation !== entry.generation) return;
+      if (found.ok) {
+        entry.outcome.flux_series = found.body.flux_series;
+        entry.grid = "loaded";
+      } else {
+        entry.grid = "failed";
+        entry.error = found.message;
+      }
+      update();
+    }
+
     function update() {
       const chosen = entries.filter((e) => selected.has(e.key));
+      for (const entry of chosen) {
+        if (entry.outcome.has_flux_series && entry.grid === "idle") loadGrid(entry);
+      }
       drawPlot(detail, chosen, dashOf);
       selectedSection.hidden = false;
       if (chosen.length === 0) {
@@ -288,8 +337,17 @@
               checked: selected.has(e.key),
               "aria-label": "Show the " + e.deployment + " " + e.head + " outcome for detection " + e.outcome.dia_source_id,
               change: (event) => {
-                if (event.target.checked) selected.add(e.key);
-                else selected.delete(e.key);
+                if (event.target.checked) {
+                  selected.add(e.key);
+                } else {
+                  selected.delete(e.key);
+                  // Unticking drops a request still in flight and clears an
+                  // error, so ticking again starts a fresh request.
+                  if (e.grid === "loading" || e.grid === "failed") {
+                    e.grid = "idle";
+                    e.generation++;
+                  }
+                }
                 update();
               },
             }),
