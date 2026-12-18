@@ -374,12 +374,16 @@ class NightEndpointTests(ApiTestCase):
     """``nights`` and ``nights/<date>``."""
 
     def test_summary_figure_equals_the_single_night_figure(self) -> None:
-        """Every figure the summary gives for 13 November, alerts per broker
-        among them, is what ``nights/2026-11-13`` returns."""
-        summary = get(
-            self.client, "nights", from_night="2026-11-12", to_night="2026-11-14"
-        ).json()
-        single = get(self.client, "nights/2026-11-13").json()
+        """After a summary run, every figure the summary gives for 13
+        November, alerts per broker among them, is what ``nights/2026-11-13``
+        returns."""
+        now = datetime(2026, 11, 16, 8, tzinfo=UTC)
+        summarize_nights(now, timedelta.max)
+        with mock.patch("seldon.read.nights.timezone.now", return_value=now):
+            summary = get(
+                self.client, "nights", from_night="2026-11-12", to_night="2026-11-14"
+            ).json()
+            single = get(self.client, "nights/2026-11-13").json()
 
         (listed,) = [n for n in summary["nights"] if n["night"] == "2026-11-13"]
         self.assertEqual(
@@ -395,6 +399,8 @@ class NightEndpointTests(ApiTestCase):
             },
             listed,
         )
+        self.assertFalse(listed["pending"])
+        self.assertEqual(listed["detections"], {"owed": 2, "missed": 0})
 
     def test_single_night_is_pending_until_stored_then_has_figures(self) -> None:
         """Before the summary job runs, 13 November is pending with its

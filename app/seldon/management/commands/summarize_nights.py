@@ -64,7 +64,8 @@ class Command(BaseCommand):
             **options: The parsed options.
 
         Raises:
-            CommandError: If the summary table does not exist yet.
+            CommandError: If the summary table does not exist yet, or a night
+                failed, so the scheduled job's run shows as failed.
         """
         if NightSummary._meta.db_table not in connection.introspection.table_names():
             raise CommandError(
@@ -84,3 +85,7 @@ class Command(BaseCommand):
             f"Nights summarized: {result.summarized}, failed: {result.failed}, "
             f"still stale: {result.pending}, all up to date: {result.checked}"
         )
+        if result.failed:
+            raise CommandError(
+                f"{result.failed} night(s) failed to summarize; see the log."
+            )
