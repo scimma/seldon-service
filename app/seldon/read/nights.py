@@ -110,13 +110,6 @@ NIGHTLY_SUMMARY_DEFINITION = (
 #: night's summary holds would change, so every stored night is recomputed.
 SUMMARY_RULES_VERSION = 1
 
-#: The figures of a night with no data.
-QUIET_FIGURES: dict[str, Any] = {
-    "detections": {"owed": 0, "missed": 0},
-    "heads": [],
-    "latency": [],
-}
-
 
 def coverage(
     from_night: date | None,
@@ -868,7 +861,7 @@ def nightly_summary(from_night: date, to_night: date) -> dict[str, Any]:
         elif night <= current and (first_night is None or night >= first_night):
             entry["pending"] = True
         else:
-            entry.update(QUIET_FIGURES)
+            entry.update(quiet_figures())
             entry["pending"] = False
             entry["summarized_at"] = None
         nights.append(entry)
@@ -897,6 +890,15 @@ def night_figures(night: date) -> dict[str, Any]:
     return {
         key: value for key, value in entry.items() if key not in ("night", "alerts")
     }
+
+
+def quiet_figures() -> dict[str, Any]:
+    """Give the stored figures of a night with no data.
+
+    Returns:
+        Zero owed and missed detections, and no heads or latency.
+    """
+    return {"detections": {"owed": 0, "missed": 0}, "heads": [], "latency": []}
 
 
 def _alerts(from_night: date, to_night: date) -> dict[date, dict[str, int]]:

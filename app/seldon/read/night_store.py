@@ -40,7 +40,12 @@ from seldon.models import (
     night_of,
 )
 from seldon.read import MJD_EPOCH, TAI_MINUS_UTC
-from seldon.read.nights import COVERED_STATES, SUMMARY_RULES_VERSION, night_figures
+from seldon.read.nights import (
+    COVERED_STATES,
+    SUMMARY_RULES_VERSION,
+    night_figures,
+    quiet_figures,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -133,15 +138,14 @@ def _summarize(
             "night", "fingerprint"
         )
     )
-    stale = [current]
+    left = [current]
     night = current - timedelta(days=1)
     while night >= first:
         if stored.get(night) != prints.get(night, empty):
-            stale.append(night)
+            left.append(night)
         night -= timedelta(days=1)
 
     summarized = failed = 0
-    left = list(stale)
     while left:
         if summarized + failed and monotonic() - started >= time_cap.total_seconds():
             break
@@ -151,7 +155,9 @@ def _summarize(
                 NightSummary.objects.update_or_create(
                     night=night,
                     defaults={
-                        "figures": night_figures(night),
+                        "figures": (
+                            night_figures(night) if night in prints else quiet_figures()
+                        ),
                         "fingerprint": prints.get(night, empty),
                         "rules_version": SUMMARY_RULES_VERSION,
                         "summarized_at": now,
@@ -164,7 +170,8 @@ def _summarize(
             )
             failed += 1
 
-    checked = not left and not failed
+    pending = len(left) + failed
+    checked = pending == 0
     if checked:
         state.checked_at = now
         state.save()
@@ -172,13 +179,13 @@ def _summarize(
         "Nights summarized: %d, failed %d, still stale %d, in %.1f s",
         summarized,
         failed,
-        len(left) + failed,
+        pending,
         monotonic() - started,
     )
     return SummarizeResult(
         summarized=summarized,
         failed=failed,
-        pending=len(left) + failed,
+        pending=pending,
         checked=checked,
     )
 
