@@ -862,3 +862,42 @@ class ComparisonState(models.Model):
     rules_version = models.IntegerField()
     complete = models.BooleanField(default=False)
     updated_at = models.DateTimeField(null=True, blank=True)
+
+
+class NightSummary(models.Model):
+    """One night's stored Nights summary, as the live summary computed it.
+
+    Rows are derived data: the ``summarize_nights`` job recomputes a night
+    whenever its fingerprint (the counts its figures are computed from)
+    changes, so a Nights request reads stored figures instead of every
+    product, delivery and detection of the nights it covers. Alert counts
+    are not stored here; a request sums them from :class:`IntakeLagCount`.
+
+    Attributes:
+        night: The night, named by its start date.
+        figures: The night's detections, heads and latency, exactly as the
+            live summary gives them.
+        fingerprint: The counts the figures were computed from.
+        rules_version: The summary rules the figures follow.
+        summarized_at: When the figures were computed.
+    """
+
+    night = models.DateField(unique=True)
+    figures = models.JSONField()
+    fingerprint = models.JSONField()
+    rules_version = models.IntegerField()
+    summarized_at = models.DateTimeField()
+
+
+class NightSummaryState(models.Model):
+    """Where the stored Nights summaries stand; one row.
+
+    Attributes:
+        first_night: The earliest night with data, from which every night
+            through the current one gets a stored summary.
+        checked_at: When a ``summarize_nights`` run last ended with every
+            night's stored summary up to date.
+    """
+
+    first_night = models.DateField(null=True, blank=True)
+    checked_at = models.DateTimeField(null=True, blank=True)

@@ -337,12 +337,18 @@ def night(request: HttpRequest, night_name: str) -> HttpResponse:
         night_name: The night, ``YYYY-MM-DD``, from the path.
 
     Returns:
-        The definition and the night's figures, as the nightly summary
-        gives them.
+        The definition, when the stored summaries were last confirmed up to
+        date, and the night's figures, as the nightly summary gives them.
     """
     which = _night(night_name, "night")
     summary = nightly_summary(which, which)
-    return api_response({"definition": summary["definition"], **summary["nights"][0]})
+    return api_response(
+        {
+            "definition": summary["definition"],
+            "checked_at": summary["checked_at"],
+            **summary["nights"][0],
+        }
+    )
 
 
 @api_endpoint
