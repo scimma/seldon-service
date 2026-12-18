@@ -8,6 +8,24 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+### Changed
+
+- The Nights page, `/api/v0/nights` and `/api/v0/nights/<night>` read each
+  night's summary from stored rows instead of computing coverage and
+  latency from every product, delivery and detection on each request, so a
+  request costs the same for 1 or 31 nights however busy they were. The
+  14-night default had reached the 5-second request budget on DEV (#36).
+  Each night now carries `pending` and `summarized_at`, and the summary
+  carries `checked_at`, when the stored nights were last confirmed up to
+  date. A night not yet stored is `pending` and holds only its `alerts`.
+
+### Added
+
+- `summarize_nights` management command, run every few minutes by a
+  scheduled job, which recomputes the current night and every night whose
+  detections, outcomes or products changed since its summary was stored.
+  The first run after this release stores every night with data (#36).
+
 ## [0.5.0] - 2026-12-18
 
 ### Changed

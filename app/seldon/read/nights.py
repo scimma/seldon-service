@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from datetime import date, datetime, timedelta
 from typing import Any, NamedTuple
 
-from django.db.models import Max, QuerySet
+from django.db.models import Max, QuerySet, Sum
 from django.utils import timezone
 
 from seldon.config.intake import get_intake_settings
@@ -24,6 +24,8 @@ from seldon.models import (
     HeadRevision,
     IntakeLagCount,
     ModelDeployment,
+    NightSummary,
+    NightSummaryState,
     OutcomeClaim,
     Product,
     ProductFailure,
@@ -97,8 +99,16 @@ NIGHTLY_SUMMARY_DEFINITION = (
     "that became owed before it was retired), by observation night; and per "
     "deployment head, the median and 90th percentile (nearest rank) latency "
     "from publication to a stored product, as in the latency report, for "
-    "products stored that night."
+    "products stored that night. Detections, heads and latency are stored "
+    "per night by a background job and are as of each night's "
+    "summarized_at; checked_at is when the job last found every stored night "
+    "up to date. A pending night has not been stored yet and shows only its "
+    "alerts."
 )
+
+#: The rules the stored Nights summaries follow; raise it when the figures a
+#: night's summary holds would change, so every stored night is recomputed.
+SUMMARY_RULES_VERSION = 1
 
 
 def coverage(
@@ -715,11 +725,14 @@ def intake_lag(from_night: date | None, to_night: date | None) -> dict[str, Any]
     }
 
 
-def nightly_summary(from_night: date, to_night: date) -> dict[str, Any]:
-    """Summarize intake and forecasting for each night in a range.
+def live_nightly_summary(from_night: date, to_night: date) -> dict[str, Any]:
+    """Summarize intake and forecasting for each night in a range, from raw rows.
 
-    Every night in the range is listed, oldest first; a night without
-    alerts has zero counts.
+    This reads every product, delivery and detection of the range, so its
+    cost grows with the nights' volume; the ``summarize_nights`` job runs it
+    one night at a time and stores the result, and requests read
+    :func:`nightly_summary` instead. Every night in the range is listed,
+    oldest first; a night without alerts has zero counts.
 
     Args:
         from_night: The first night.
@@ -737,11 +750,7 @@ def nightly_summary(from_night: date, to_night: date) -> dict[str, Any]:
     """
     if from_night > to_night:
         raise ValueError("the first night is after the last")
-    alerts: dict[date, Counter] = defaultdict(Counter)
-    for night, broker, count in IntakeLagCount.objects.filter(
-        night__gte=from_night, night__lte=to_night
-    ).values_list("night", "broker", "count"):
-        alerts[night][broker] += count
+    alerts = _alerts(from_night, to_night)
     covered = {
         night["night"]: night
         for night in coverage(from_night, to_night, include_retired=True)["nights"]
@@ -772,10 +781,7 @@ def nightly_summary(from_night: date, to_night: date) -> dict[str, Any]:
         nights.append(
             {
                 "night": night.isoformat(),
-                "alerts": {
-                    "brokers": dict(sorted(alerts[night].items())),
-                    "all": sum(alerts[night].values()),
-                },
+                "alerts": _alert_counts(alerts[night]),
                 "detections": detections,
                 "heads": heads,
                 "latency": [
@@ -798,4 +804,134 @@ def nightly_summary(from_night: date, to_night: date) -> dict[str, Any]:
         "from_night": from_night.isoformat(),
         "to_night": to_night.isoformat(),
         "nights": nights,
+    }
+
+
+def nightly_summary(from_night: date, to_night: date) -> dict[str, Any]:
+    """Summarize intake and forecasting for each night in a range, from stored rows.
+
+    Reads each night's stored summary, the job's state and the alert counts,
+    so its cost does not grow with the nights' volume. Every night in the
+    range is listed, oldest first. A night is pending when the job has not
+    yet stored it under the current rules; a night before the first night
+    with data, or after the current night, is quiet with zero counts.
+
+    Args:
+        from_night: The first night.
+        to_night: The last night, inclusive.
+
+    Returns:
+        The definition, the range, when the stored summaries were last
+        confirmed up to date, and per night the alerts taken in per broker
+        and in all, whether it is pending, and when it is not, the owed and
+        missed detections, each deployment head's due detections by outcome,
+        each deployment head's product latency median and 90th percentile,
+        and when its figures were computed.
+
+    Raises:
+        ValueError: If the range is reversed.
+    """
+    if from_night > to_night:
+        raise ValueError("the first night is after the last")
+    alerts = _alerts(from_night, to_night)
+    stored = {
+        night: (figures, summarized_at)
+        for night, figures, summarized_at in NightSummary.objects.filter(
+            night__gte=from_night,
+            night__lte=to_night,
+            rules_version=SUMMARY_RULES_VERSION,
+        ).values_list("night", "figures", "summarized_at")
+    }
+    state = NightSummaryState.objects.first()
+    first_night = state.first_night if state is not None else None
+    current = night_of(timezone.now())
+
+    nights = []
+    night = from_night
+    while night <= to_night:
+        entry: dict[str, Any] = {
+            "night": night.isoformat(),
+            "alerts": _alert_counts(alerts[night]),
+        }
+        if night in stored:
+            figures, summarized_at = stored[night]
+            entry.update(figures)
+            entry["pending"] = False
+            entry["summarized_at"] = iso(summarized_at)
+        elif night <= current and (first_night is None or night >= first_night):
+            entry["pending"] = True
+        else:
+            entry.update(quiet_figures())
+            entry["pending"] = False
+            entry["summarized_at"] = None
+        nights.append(entry)
+        night += timedelta(days=1)
+    return {
+        "definition": NIGHTLY_SUMMARY_DEFINITION,
+        "from_night": from_night.isoformat(),
+        "to_night": to_night.isoformat(),
+        "checked_at": iso(state.checked_at if state is not None else None),
+        "nights": nights,
+    }
+
+
+def night_figures(night: date) -> dict[str, Any]:
+    """Compute one night's stored figures from raw rows.
+
+    Args:
+        night: The night.
+
+    Returns:
+        The night's entry in :func:`live_nightly_summary`, without its name
+        and alert counts: the owed and missed detections, the heads' due
+        detections by outcome, and the heads' product latency.
+    """
+    (entry,) = live_nightly_summary(night, night)["nights"]
+    return {
+        key: value for key, value in entry.items() if key not in ("night", "alerts")
+    }
+
+
+def quiet_figures() -> dict[str, Any]:
+    """Give the stored figures of a night with no data.
+
+    Returns:
+        Zero owed and missed detections, and no heads or latency.
+    """
+    return {"detections": {"owed": 0, "missed": 0}, "heads": [], "latency": []}
+
+
+def _alerts(from_night: date, to_night: date) -> dict[date, dict[str, int]]:
+    """Total the alerts taken in per night and broker, in the database.
+
+    Args:
+        from_night: The first night.
+        to_night: The last night, inclusive.
+
+    Returns:
+        Per night, the alert count per broker.
+    """
+    alerts: dict[date, dict[str, int]] = defaultdict(dict)
+    for night, broker, total in (
+        IntakeLagCount.objects.filter(night__gte=from_night, night__lte=to_night)
+        .values("night", "broker")
+        .annotate(total=Sum("count"))
+        .values_list("night", "broker", "total")
+    ):
+        alerts[night][broker] = total
+    return alerts
+
+
+def _alert_counts(per_broker: dict[str, int]) -> dict[str, Any]:
+    """Shape one night's alert counts.
+
+    Args:
+        per_broker: The alert count per broker.
+
+    Returns:
+        The counts per broker, by broker name, and in all.
+    """
+    return {
+        "brokers": dict(sorted(per_broker.items())),
+        "all": sum(per_broker.values()),
     }

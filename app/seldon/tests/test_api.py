@@ -5,7 +5,7 @@ tests and call the API through Django's test client. These need the compose
 ``db`` service; run them with ``run/seldonctl slim_dev test``.
 """
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from unittest import mock
 
@@ -21,6 +21,7 @@ from seldon.models import (
     ModelDeployment,
     RubinObject,
 )
+from seldon.read.night_store import summarize_nights
 from seldon.tests.test_alert_report import (
     CLASSES,
     FLUX,
@@ -373,22 +374,51 @@ class NightEndpointTests(ApiTestCase):
     """``nights`` and ``nights/<date>``."""
 
     def test_summary_figure_equals_the_single_night_figure(self) -> None:
-        """Every figure the summary gives for 13 November, alerts per broker
-        among them, is what ``nights/2026-11-13`` returns."""
-        summary = get(
-            self.client, "nights", from_night="2026-11-12", to_night="2026-11-14"
-        ).json()
-        single = get(self.client, "nights/2026-11-13").json()
+        """After a summary run, every figure the summary gives for 13
+        November, alerts per broker among them, is what ``nights/2026-11-13``
+        returns."""
+        now = datetime(2026, 11, 16, 8, tzinfo=UTC)
+        summarize_nights(now, timedelta.max)
+        with mock.patch("seldon.read.nights.timezone.now", return_value=now):
+            summary = get(
+                self.client, "nights", from_night="2026-11-12", to_night="2026-11-14"
+            ).json()
+            single = get(self.client, "nights/2026-11-13").json()
 
         (listed,) = [n for n in summary["nights"] if n["night"] == "2026-11-13"]
         self.assertEqual(
             listed["alerts"], {"brokers": {"fink": 4, "lasair": 1}, "all": 5}
         )
         self.assertEqual(single["alerts"], listed["alerts"])
+        self.assertEqual(single["checked_at"], summary["checked_at"])
         self.assertEqual(
-            {k: v for k, v in single.items() if k not in ("api_status", "definition")},
+            {
+                k: v
+                for k, v in single.items()
+                if k not in ("api_status", "definition", "checked_at")
+            },
             listed,
         )
+        self.assertFalse(listed["pending"])
+        self.assertEqual(listed["detections"], {"owed": 2, "missed": 0})
+
+    def test_single_night_is_pending_until_stored_then_has_figures(self) -> None:
+        """Before the summary job runs, 13 November is pending with its
+        alerts; after a run it carries its figures and both times."""
+        now = datetime(2026, 11, 16, 8, tzinfo=UTC)
+        with mock.patch("seldon.read.nights.timezone.now", return_value=now):
+            before = get(self.client, "nights/2026-11-13").json()
+            summarize_nights(now, timedelta.max)
+            after = get(self.client, "nights/2026-11-13").json()
+
+        self.assertTrue(before["pending"])
+        self.assertIsNone(before["checked_at"])
+        self.assertNotIn("heads", before)
+        self.assertEqual(before["alerts"]["all"], 5)
+        self.assertFalse(after["pending"])
+        self.assertEqual(after["checked_at"], now.isoformat())
+        self.assertEqual(after["summarized_at"], now.isoformat())
+        self.assertEqual(after["detections"], {"owed": 2, "missed": 0})
 
     def test_sixty_night_range_is_too_large(self) -> None:
         """1 September to 30 October is 60 nights, over the 31 allowed."""
