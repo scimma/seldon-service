@@ -8,6 +8,8 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-18
+
 ### Changed
 
 - `/api/v0/objects/<dia_object_id>` no longer sends every flux forecast's
