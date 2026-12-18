@@ -128,6 +128,19 @@ settings in `env/.env.default` set its batch size, polling, and retry limits.
 A second version runs beside the first as a second forecaster service; see
 [docs/guides/plugging-in-a-model.md](docs/guides/plugging-in-a-model.md).
 
+The Nights page and `/api/v0/nights` read each night's summary from stored
+rows. `summarize_nights` brings them up to date: it recomputes the current
+night and any night whose detections, outcomes or products changed, newest
+first, until done or its `--time-cap` (seconds) is reached. Deployments run it
+every few minutes as a scheduled job; on a workstation run it by hand after
+new data arrives, and use `--rebuild` to recompute every stored night:
+
+```console
+$ docker compose --file docker/docker-compose.yml --file docker/docker-compose.dev.yaml \
+    --env-file env/.env.default --env-file env/.env.dev --profile slim_dev \
+    run --rm --no-deps app python manage.py summarize_nights
+```
+
 Once running, `http://127.0.0.1:8000/healthz` answers 200 while the database
 is reachable and 503 when it is not. Its body lists each deployment that is
 not retired, with its package version, contract version, and the age of its
