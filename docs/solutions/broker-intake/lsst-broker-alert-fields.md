@@ -4,7 +4,7 @@ date: 2026-11-13
 module: broker-intake
 problem_type: data-contract
 tags: [lsst, rubin, brokers, fink, lasair, babamul, kafka, zero-point, latency, partitions]
-last_updated: 2026-11-15
+last_updated: 2026-12-19
 ---
 
 # LSST broker alerts - what Fink, Lasair, and Babamul actually carry
@@ -46,6 +46,8 @@ The AB zero point for nJy is 2.5 log10(3631 x 10^9) = **31.4**. AMPEL
 independently tags every LSST point with `zp: 31.4, zpsys: "ab"`.
 
 ## Field names
+
+Intake drops forced photometry from all three brokers: Fink's `prvDiaForcedSources`, Lasair's `alert.diaForcedSourcesList` and Babamul's `fp_hists` are not stored (see each parser's module docstring under `app/seldon/infrastructure/brokers/parsers/`).
 
 ### Fink (`fink_most_likely_sn_lsst`)
 
@@ -124,7 +126,7 @@ to 60 days past the last:
 | 300 | 10 | 426 | 0.26 |
 | 300 | 365 | 2,556 | 0.45 |
 
-**Light curves are not truncated.**
+**Light curves are not truncated** by the service, which sends every usable point. Since model contract 1.1 (release 0.4.0) a package may truncate its input and report it with the `truncated_light_curve` caveat.
 - A 300-point request reports 300 observations used.
 - `seldon_core`'s 256-point and 400-point limits belong to its training data loader, which the service does not use for inference; the service encodes every usable point itself.
 
@@ -138,6 +140,7 @@ to 60 days past the last:
 **Storage:**
 - A stored forecast's grid and outputs take about 25 KB of JSON for a short span and about 150 KB for a 365-day span.
 - At about 40 KB typical and 7,000 forecasts a night, that is about 280 MB a night, or roughly 70 GB over a 250-night season.
+- These figures count the grid and outputs only. Each product also stores the input light curve the package was given, about 200 KB of JSON per product on DEV ([object-page-oom-from-unused-stored-light-curves.md](../performance-issues/object-page-oom-from-unused-stored-light-curves.md)).
 
 ## Proposed thresholds
 

@@ -32,13 +32,13 @@ An alert that intake could not turn into a forecast request, such as one that co
 ### Stream gap
 A period when a broker's stream could not be read. It is **confirmed** when the transport shows messages were lost, and **suspected** when consumer downtime may have lost them, or when one broker stayed silent while another kept delivering.
 
-Silence counts toward a suspected gap only while another broker is delivering: when every broker is quiet at once, the observatory is not sending, and that is not a gap.
+Silence counts toward a suspected gap only while another broker is delivering: when every broker is quiet at once, the observatory is not sending, and that is not a gap. A gap is suspected once a broker's counted silence passes the silence period, a configured length of time; the same length also marks a delivery as a replay when it arrives that long after it was published.
 
 ### Intake lag
 The time from a broker publishing an alert to the consumer committing the stored work for it, kept as counts per broker, night and lag bucket. The counts survive the deletion of the deliveries they describe.
 
 ### Product latency
-The time from a broker publishing the triggering **Delivery** of a **Detection** to a model deployment storing a product for it; unlike **Intake lag**, it covers the forecast as well as intake. It is computed from stored rows rather than kept as counts: the latency report computes it on demand for any period, and the Nights summary shows each night's figures as the `summarize_nights` job last computed and stored them.
+The time from a broker publishing the triggering **Delivery** of a **Detection** to a model deployment storing a product for it; unlike **Intake lag**, it covers the forecast as well as intake. It is computed from stored rows rather than kept as counts: the latency report computes it on demand for any period, and the Nights summary shows each night's figures as a periodic job last computed and stored them, so a night the job has not yet reached has none.
 
 The triggering delivery is the **Qualifying broker**'s delivery when the detection was its object's qualifying event at the moment it became owed, and otherwise the earliest-received delivery. Some products are counted apart rather than measured: replays (the delivery arrived more than the silence period after it was published), deliveries without a publication time, detections with no delivery left, and re-forecasts (the same deployment had already stored an outcome for the detection before this product was owed). A product is assigned to the **Night** in which it was stored.
 

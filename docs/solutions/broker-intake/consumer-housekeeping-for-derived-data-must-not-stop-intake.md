@@ -1,6 +1,7 @@
 ---
 title: A consumer housekeeping step for derived data must not stop intake when it fails
 date: 2026-12-08
+last_updated: 2026-12-19
 category: broker-intake
 module: broker-intake
 problem_type: design_pattern
@@ -27,7 +28,8 @@ Code review (a reliability reviewer and an independent cross-model reviewer) fou
 Give a housekeeping step its error policy from what it writes, not from its neighbour's code:
 
 - A step that writes intake's own state (the pending sweep, stored stream gaps) may fail the cycle: if it cannot write, intake cannot either.
-- A step that maintains derived data (the comparison refresh, any future summary or cache) logs a database error, resets the connection, schedules its next attempt for the next interval, and returns `True` so the cycle goes on to poll brokers. A real outage still stops intake, because intake's own writes then fail, `_drain` fails the cycle, and `run` backs off as before.
+- A step that maintains derived data (the comparison refresh, or any future cache kept in the loop) logs a database error, resets the connection, schedules its next attempt for the next interval, and returns `True` so the cycle goes on to poll brokers. A real outage still stops intake, because intake's own writes then fail, `_drain` fails the cycle, and `run` backs off as before.
+- This applies only to derived work that belongs in the consumer loop at all. Work that cannot be split under a short time cap belongs outside it: the stored Nights summaries (scimma/seldon-service#52, release 0.6.0) are written by the `summarize_nights` command, run as a CronJob under its own advisory lock, so neither its run time nor its failures touch `_cycle`. The reasoning is recorded as KD2 in `docs/plans/2026-12-18-0449-fix-nights-summary-snapshots-plan.md`.
 
 The comparison refresh now does this (`_refresh_if_due`, the `except DatabaseError` branch: log, `self._reset_connection()`, set `self._next_refresh`, return `True`). The test `test_database_error_in_refresh_does_not_stop_intake` in `app/seldon/tests/test_consume_alerts.py` holds it for that step: it makes the refresh raise and checks that the refresh is not retried every cycle and that the outage backoff never starts.
 
@@ -35,7 +37,7 @@ The same review found a second form of the same mistake: the refresh's time cap 
 
 ## Why This Matters
 
-The intake consumer is the one process that must keep reading brokers through the night; everything else (forecasts, reports, the comparison page) is downstream of it. A derived-data step is optional by definition: a stale comparison costs a reader some freshness, while a stopped consumer loses the night's alerts once broker retention passes. Copying a neighbour's handler is the natural move when adding a step, and the existing steps all fail the cycle, so the next step added will inherit the wrong policy unless its author asks what the step writes.
+The intake consumer is the one process that must keep reading brokers through the night; everything else (forecasts, reports, the comparison page) is downstream of it. A derived-data step is optional by definition: a stale comparison costs a reader some freshness, while a stopped consumer loses the night's alerts once broker retention passes. Copying a neighbour's handler is the natural move when adding a step, and the intake-state steps (baselines, the sweep, gap storage, the silence check) all fail the cycle, so a step copied from one of them inherits the wrong policy unless its author asks what the step writes. The heartbeat (scimma/seldon-service#41) is the other exception: it never fails the cycle, since intake has its own outage handling.
 
 ## When to Apply
 

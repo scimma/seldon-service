@@ -1,6 +1,7 @@
 ---
 title: Consumer tests with fixed alert times must give IntakeConsumer the same clock
 date: 2026-12-06
+last_updated: 2026-12-19
 category: broker-intake
 module: broker-intake
 problem_type: test_failure
@@ -60,8 +61,7 @@ self.assertEqual(list(StoredDelivery.objects.values_list("pk", flat=True)), stor
 
 The primary-key comparison matters: a count of deliveries stays 1 even when
 the row was deleted and stored again, so only the key shows the loss.
-The fix is on branch `fix/intake-lag-refused-delivery` (merge pending as of
-this writing).
+The fix landed in scimma/seldon-service#21.
 
 ## Why This Works
 - `IntakeConsumer.__init__` in
