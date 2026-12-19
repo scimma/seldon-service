@@ -32,7 +32,7 @@ An alert that intake could not turn into a forecast request, such as one that co
 ### Stream gap
 A period when a broker's stream could not be read. It is **confirmed** when the transport shows messages were lost, and **suspected** when consumer downtime may have lost them, or when one broker stayed silent while another kept delivering.
 
-Silence counts toward a suspected gap only while another broker is delivering: when every broker is quiet at once, the observatory is not sending, and that is not a gap. A gap is suspected once a broker's counted silence passes the silence period, a configured length of time; the same length also marks a delivery as a replay when it arrives that long after it was published.
+Silence counts toward a suspected gap only while another broker is delivering: when every broker is quiet at once, the observatory is not sending, and that is not a gap. A broker counts as delivering when the consumer has recently stored its alerts, not when it recently published them, so a broker with a large **Intake lag** still counts as delivering while its backlog is stored after the observatory has stopped. A gap is suspected once a broker's counted silence passes the silence period, a configured length of time; the same length also marks a delivery as a replay when it arrives that long after it was published.
 
 ### Intake lag
 The time from a broker publishing an alert to the consumer committing the stored work for it, kept as counts per broker, night and lag bucket. The counts survive the deletion of the deliveries they describe.
