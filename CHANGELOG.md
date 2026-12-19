@@ -8,6 +8,8 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-19
+
 ### Fixed
 
 - The consumer no longer exits when a broker commit fails because the
