@@ -1,6 +1,7 @@
 ---
 title: SELDON servable bands - what the checkpoint's band names mean
 date: 2026-10-05
+last_updated: 2026-12-19
 module: ml-runtime
 problem_type: data-contract
 tags: [seldon, bands, filters, checkpoint, lsst, roman, jwst]
@@ -20,10 +21,19 @@ NIRCam bands have infinite weight, meaning they contributed no training observat
 
 There are **no ZTF, ATLAS, Pan-STARRS, Swift, or Johnson-Cousins names**. The model has no
 way to tell where photometry came from: the band name is the only thing that selects the
-transmission curve. A ZTF `g` point sent as `g` is treated as LSST `g`, and that
-relabelling **cannot be detected** by the service or the model. Photometry from any other
-system must be converted to one of these filters by the caller, or it is outside what this
-checkpoint was trained on.
+transmission curve. Given a bare `g`, the checkpoint treats it as LSST `g`; on its own it
+**cannot tell** a ZTF `g` from an LSST one. Photometry from any other system is outside
+what this checkpoint was trained on.
+
+The service no longer sends bare names. Since the model contract, every point carries a
+registered survey with its band, and the reference package maps `(survey, band)` pairs
+onto the checkpoint's names (`accepted_pairs` and `survey_of` in
+`packages/seldon-reference-model/src/seldon_reference_model/package.py`): single letters
+are `lsst`, the eight Roman WFI filters are `roman`, and every other name is `jwst`. A ZTF
+`g` point therefore matches no accepted pair and is left out of the forecast rather than
+read as LSST `g`; an object with no accepted point at all is refused with `unknown_band`
+(`_prepare` in the same module; `docs/guides/running-a-forecast.md`, "Which
+bands").
 
 ## How indices are assigned
 
@@ -91,9 +101,8 @@ disagree or the highest index has no row in the decoder's embedding.
 | 42 | `z` | LSST | `total_z.dat` | yes (0.578) |
 
 An untrained band can still be evaluated: the model has its transmission curve and will
-produce a forecast in it. That forecast is an extrapolation in wavelength, which is why the
-regime indicator (R10) distinguishes trained from untrained bands rather than refusing
-them.
+produce a forecast in it. That forecast is an extrapolation in wavelength, which is why an
+untrained band is served with the `untrained_band` caveat rather than refused.
 
 ## How this table was produced
 

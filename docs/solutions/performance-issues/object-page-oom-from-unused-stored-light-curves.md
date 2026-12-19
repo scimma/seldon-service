@@ -1,6 +1,7 @@
 ---
 title: The object page 502 was the web container OOMKilled by stored input light curves it never shows
 date: 2026-12-17
+last_updated: 2026-12-19
 category: performance-issues
 module: read-api
 problem_type: performance_issue
@@ -57,10 +58,10 @@ At least four other objects on DEV were the same size.
 of `Product`, including `Product.light_curve` (`app/seldon/models.py`, class `Product`:
 "The packet the package was given"), which is about 200 KB of JSON per product on DEV.
 For this object that was 159 MB of JSON decoded into Python dicts, one per point, and
-nothing on the page reads it: `outcome_fields` and `_detail_fields` use only `payload`,
+nothing on the page reads it: `outcome_fields` and `_detail_fields` used only `payload`,
 `caveats`, `output_kind`, `stored_at` and `app_version`.
 
-The fix defers the column:
+The fix defers the column (as it shipped in #46):
 
 ```python
 OutcomeClaim.objects.filter(detection__in=detections, state__in=SETTLED)
@@ -72,7 +73,13 @@ OutcomeClaim.objects.filter(detection__in=detections, state__in=SETTLED)
 `ObjectDetailTests.test_stored_input_light_curves_are_not_loaded` in
 `app/seldon/tests/test_read_objects.py` captures the queries `object_detail` runs and
 fails if any selects `"seldon_product"."light_curve"`. The fix and test ship in the change
-that adds this learning, scimma/seldon-service#46 (merge pending as of this writing).
+that adds this learning, scimma/seldon-service#46, released in 0.4.1.
+
+Since scimma/seldon-service#49 (release 0.5.0) the query lives in `_settled_claims`, which
+`_object_records` calls. It defers `product__payload` as well, reads class probabilities
+through a key lookup only on class-probabilities products (its docstring: Postgres
+decompresses a whole `jsonb` value to read one key), and `object_detail` loads flux grids
+separately, only for each deployment head's newest flux forecast.
 
 How the memory was measured, without touching DEV again:
 
@@ -101,15 +108,18 @@ reads them, so no lazy per-row load is triggered.
 - When a read path uses `select_related` on `Product`, defer `light_curve` unless the code
   reads it. The readers found when this was fixed are the forecast-comparison refresh
   (`app/seldon/comparison/refresh.py`, via `packet_end`) and the replay comparison command
-  (`compare_replays`); `app/seldon/read/nights.py` already selects named columns with
-  `values_list`.
+  (`compare_replays`); `app/seldon/read/nights.py` (run by the `summarize_nights` job since
+  0.6.0) already selects named columns with `values_list`. `forecast_grid` in
+  `app/seldon/read/objects.py`, added later, also defers `light_curve`.
 - Fixtures that store empty JSON in a large column make memory regressions invisible to
   tests. Assert on the columns a query selects, as the regression test does, rather than
   hoping a test notices the size.
-- An object page still carries every forecast's flux grid, so it grows with detections:
-  about 215 MiB per request at 264 detections, and it will reach the limit again at a few
-  times that. The durable fix sends grids only for the newest forecasts and fetches older
-  ones when the page selects them.
+- After #46 the object page still carried every forecast's flux grid, about 215 MiB per
+  request at 264 detections. scimma/seldon-service#49 (release 0.5.0) sends a grid only for
+  each deployment head's newest flux forecast and fetches older ones from
+  `/api/v0/objects/<id>/forecasts/<dia_source_id>` when the page selects them. On DEV this
+  object's response fell to 1.4 MB in 0.7 s
+  (`docs/plans/2026-12-17-1546-fix-object-detail-lean-grids-plan.md`).
 - Proposed, not done: an alert on web container restarts with reason OOMKilled
   (`kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}`) in the gitops
   alert rules, and the response size on the guard's request log line. Either would have
@@ -117,6 +127,8 @@ reads them, so no lazy per-row load is triggered.
 
 ## Related Issues
 
+- scimma/seldon-service#49: the lean-grids follow-up, with its grounding in
+  `docs/grounding/object-detail-lean-grids.md`.
 - Issue scimma/seldon-service#26: the earlier web OOMKill on DEV at the same 1Gi limit, when the
   forecast comparison loaded every flux payload; fixed by precompute in
   scimma/seldon-service#31.

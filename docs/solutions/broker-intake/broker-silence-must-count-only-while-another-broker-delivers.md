@@ -1,6 +1,7 @@
 ---
 title: Broker silence must count only while another broker is delivering
 date: 2026-12-16
+last_updated: 2026-12-19
 category: broker-intake
 module: broker-intake
 problem_type: logic_error
@@ -20,7 +21,7 @@ tags: [intake, consumer, stream-gap, broker-silence, heartbeat, alerting, night-
 
 ## Problem
 
-The consumer's suspected-gap check and the `SeldonBrokerSilent` alert treated any broker that committed nothing for longer than the silence period (60 minutes by default) inside a fixed 23:00 to 11:00 UTC night window as a gap. Rubin delivers at shifting times and sometimes not at all, so every broker looked silent whenever Rubin was quiet. The alerts carried no signal, and a real outage would have looked like the nightly noise. Issue: scimma/seldon-service#29. The fix is on branch `fix/broker-silence-relative`; its merge is pending.
+The consumer's suspected-gap check and the `SeldonBrokerSilent` alert treated any broker that committed nothing for longer than the silence period (60 minutes by default) inside a fixed 23:00 to 11:00 UTC night window as a gap. Rubin delivers at shifting times and sometimes not at all, so every broker looked silent whenever Rubin was quiet. The alerts carried no signal, and a real outage would have looked like the nightly noise. Issue: scimma/seldon-service#29. The fix landed in scimma/seldon-service#41 and was released in 0.3.1.
 
 ## Symptoms
 
