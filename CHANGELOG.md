@@ -8,6 +8,16 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+### Fixed
+
+- The consumer no longer exits when a broker commit fails because the
+  group coordinator cannot be reached for the moment (`_WAIT_COORD`, a
+  timeout, a transport error, or the coordinator moving). The commit is
+  logged and left for the partition's next commit to cover, as a commit
+  refused by a rebalance already was, and the batch's other partitions are
+  still committed. On DEV on 2026-12-19 a stall of every broker connection
+  at once ended the consumer this way and Kubernetes restarted it.
+
 ## [0.6.0] - 2026-12-18
 
 ### Changed
