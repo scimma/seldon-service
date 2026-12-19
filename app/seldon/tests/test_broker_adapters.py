@@ -674,6 +674,23 @@ class RebalanceCommitTests(SimpleTestCase):
         self.assertEqual([(c.partition, c.offset) for c in consumer.commits], [(1, 8)])
         self.assertTrue(any("rebalance" in line for line in logs.output))
 
+    def test_coordinator_unreachable_commit_is_left_and_others_commit(
+        self,
+    ) -> None:
+        """The group coordinator cannot be reached while partition 0 is
+        committed (the client answers _WAIT_COORD, as on DEV on 2026-12-19
+        when every broker connection stalled). Acknowledging raises nothing,
+        logs the failure, commits partition 1, and leaves partition 0 for a
+        later commit to cover."""
+        consumer = RefusingConsumer({0: KafkaError._WAIT_COORD})
+        adapter = _adapter(consumer)
+
+        with self.assertLogs("seldon.brokers.kafka", level="WARNING") as logs:
+            adapter.ack([_polled(0, 10, 1_000), _polled(1, 7, 2_000)])
+
+        self.assertEqual([(c.partition, c.offset) for c in consumer.commits], [(1, 8)])
+        self.assertTrue(any("_WAIT_COORD" in line for line in logs.output))
+
     def test_other_commit_failure_still_raises(self) -> None:
         """A commit refused for a reason other than a rebalance (here an
         authorization failure) is raised as before."""

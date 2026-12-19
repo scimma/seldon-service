@@ -18,6 +18,12 @@ the batch's partitions are still committed. The refused messages are
 redelivered to the partition's new reader, which finds their work already
 stored.
 
+A commit can also fail because the group coordinator cannot be reached for
+the moment, as when every broker connection stalls at once. That failure is
+logged and the partition is left uncommitted: a commit is cumulative, so
+the partition's next commit covers the skipped one, and if a restart or a
+rebalance comes first the messages are redelivered and found already stored.
+
 Nothing here logs the client configuration, which holds credentials.
 """
 
@@ -64,21 +70,36 @@ REBALANCE_ERRORS = frozenset(
     }
 )
 
+#: Commit errors that mean the group coordinator could not be reached for
+#: now: the commit is left for the partition's next commit to cover.
+TRANSIENT_COMMIT_ERRORS = frozenset(
+    {
+        KafkaError._WAIT_COORD,
+        KafkaError._TIMED_OUT,
+        KafkaError._TRANSPORT,
+        KafkaError.COORDINATOR_NOT_AVAILABLE,
+        KafkaError.NOT_COORDINATOR,
+        KafkaError.COORDINATOR_LOAD_IN_PROGRESS,
+        KafkaError.REQUEST_TIMED_OUT,
+    }
+)
 
-def _rebalance_error(error: KafkaException) -> KafkaError | None:
-    """The rebalance error a refused commit carries, if it is one.
+
+def _commit_error(error: KafkaException, codes: frozenset[int]) -> KafkaError | None:
+    """The Kafka error a failed commit carries, if its code is one of ``codes``.
 
     Args:
         error: What the commit raised.
+        codes: The error codes to look for.
 
     Returns:
-        The Kafka error when it means the partition was revoked; ``None``
-        for any other failure.
+        The Kafka error when its code is in ``codes``; ``None`` for any
+        other failure.
     """
     if not error.args or not isinstance(error.args[0], KafkaError):
         return None
     kafka_error = error.args[0]
-    return kafka_error if kafka_error.code() in REBALANCE_ERRORS else None
+    return kafka_error if kafka_error.code() in codes else None
 
 
 @dataclass(frozen=True)
@@ -413,7 +434,9 @@ class KafkaBrokerAdapter(BrokerAdapter):
 
         A commit refused because a rebalance revoked the partition is logged
         and skipped; the other partitions are still committed, and the
-        refused messages are left to be redelivered.
+        refused messages are left to be redelivered. A commit that fails
+        because the group coordinator cannot be reached for now is logged
+        and skipped the same way; the partition's next commit covers it.
 
         Args:
             batch: Consecutive alerts this adapter returned from ``poll``, in
@@ -421,7 +444,7 @@ class KafkaBrokerAdapter(BrokerAdapter):
 
         Raises:
             confluent_kafka.KafkaException: If a commit fails for any reason
-                other than a rebalance.
+                other than a rebalance or an unreachable coordinator.
         """
         last: dict[tuple[str, int], KafkaReceipt] = {}
         for polled in batch:
@@ -444,15 +467,25 @@ class KafkaBrokerAdapter(BrokerAdapter):
                         asynchronous=False,
                     )
             except KafkaException as error:
-                rebalance = _rebalance_error(error)
-                if rebalance is None:
+                rebalance = _commit_error(error, REBALANCE_ERRORS)
+                if rebalance is not None:
+                    logger.warning(
+                        "%s: rebalance refused the commit of %s (%s); leaving "
+                        "it to be redelivered",
+                        self.name,
+                        receipt.place(),
+                        rebalance.name(),
+                    )
+                    continue
+                transient = _commit_error(error, TRANSIENT_COMMIT_ERRORS)
+                if transient is None:
                     raise
                 logger.warning(
-                    "%s: rebalance refused the commit of %s (%s); leaving it "
-                    "to be redelivered",
+                    "%s: commit of %s failed (%s); leaving it to the "
+                    "partition's next commit",
                     self.name,
                     receipt.place(),
-                    rebalance.name(),
+                    transient.name(),
                 )
                 continue
             self._timer.count_commit()
