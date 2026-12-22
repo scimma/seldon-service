@@ -72,6 +72,7 @@ from seldon.infrastructure.brokers.base import IntakeSkipReport
 from seldon.models import Delivery as StoredDelivery
 from seldon.models import (
     ConsumerLastCommit,
+    DeliveryCrossPoint,
     Detection,
     IntakeLagCount,
     IntakeSkip,
@@ -439,8 +440,12 @@ def sweep_pending(now: datetime) -> SweepResult:
     detection observed at or after its object's qualifying detection would
     have been owed and is recorded as missed. Any other, including one of a
     qualified object observed before the qualifying detection (never owed),
-    is discarded with its deliveries, the points no other
-    delivery carried, and the object itself when it has no detection left.
+    is discarded with its deliveries. When the object has no detection
+    left, it is deleted with its points, except a point another object's
+    delivery carried (recorded as a cross-object row). An object that still
+    has detections keeps all its points: references from its own deliveries
+    have no foreign key, and the object's row lock, which intake also takes,
+    is what keeps them safe.
 
     Args:
         now: The time the sweep is run for.
@@ -477,10 +482,11 @@ def sweep_pending(now: datetime) -> SweepResult:
             StoredDelivery.objects.filter(detection_id__in=discard_ids).delete()
             Detection.objects.filter(pk__in=discard_ids).delete()
             discarded += len(discard_ids)
-            LightCurvePoint.objects.filter(
-                dia_object_id=rubin_object.dia_object_id, deliveries__isnull=True
-            ).delete()
             if not rubin_object.detections.exists():
+                LightCurvePoint.objects.filter(
+                    dia_object_id=rubin_object.dia_object_id,
+                    cross_deliveries__isnull=True,
+                ).delete()
                 rubin_object.delete()
     logger.info("Pending sweep: %d missed, %d discarded", missed, discarded)
     return SweepResult(missed=missed, discarded=discarded)
@@ -565,7 +571,12 @@ def _record_delivery(delivery: Delivery, detection: Detection) -> bool:
     """Store a broker's first delivery of a detection and the points it carried.
 
     A redelivery from the same broker changes nothing: the first delivery,
-    with its times and points, is kept.
+    with its times and points, is kept. The delivery records its points as
+    one sorted list of their keys, written with the delivery itself; a point
+    stored under another object than the detection's also gets a
+    cross-object row, so the pending sweep never deletes it. A delivery of a
+    detection whose light curve was already released records no points:
+    the detection is never forecast again.
 
     Args:
         delivery: The broker's delivery.
@@ -574,6 +585,15 @@ def _record_delivery(delivery: Delivery, detection: Detection) -> bool:
     Returns:
         Whether the delivery was newly stored.
     """
+    existing = StoredDelivery.objects.filter(
+        detection=detection, broker=delivery.broker
+    )
+    if existing.exists():
+        return False
+    points = _stored_points(
+        delivery.dia_object_id, (delivery.detection, *delivery.previous)
+    )
+    released = detection.light_curve_released_at is not None
     stored, created = StoredDelivery.objects.get_or_create(
         detection=detection,
         broker=delivery.broker,
@@ -581,22 +601,26 @@ def _record_delivery(delivery: Delivery, detection: Detection) -> bool:
             "role": delivery.role.value,
             "reliability_score": delivery.reliability,
             "sn_like_score": delivery.sn_like_score,
+            "point_ids": [] if released else sorted(p.pk for p in points),
             "published_at": delivery.published_at,
             "received_at": delivery.received_at,
             "schema_version": delivery.schema_version,
             "classifier_version": delivery.classifier_version,
         },
     )
-    if created:
-        stored.points.add(
-            *_stored_points(
-                delivery.dia_object_id, (delivery.detection, *delivery.previous)
-            )
+    if created and not released:
+        own_object = detection.rubin_object.dia_object_id
+        DeliveryCrossPoint.objects.bulk_create(
+            DeliveryCrossPoint(delivery=stored, point=p)
+            for p in points
+            if p.dia_object_id != own_object
         )
     return created
 
 
-def _stored_points(dia_object_id: int, points: Sequence[Point]) -> set[int]:
+def _stored_points(
+    dia_object_id: int, points: Sequence[Point]
+) -> list[LightCurvePoint]:
     """Find or store an alert's measurements, identified as intake identifies them.
 
     A measurement is matched by its ``diaSourceId`` when it carries one,
@@ -610,7 +634,9 @@ def _stored_points(dia_object_id: int, points: Sequence[Point]) -> set[int]:
         points: The measurements as a broker sent them.
 
     Returns:
-        The primary keys of the stored measurements.
+        The stored measurements, each once, in the order first carried. A
+        measurement matched by ``diaSourceId`` may be stored under another
+        object.
     """
     source_ids = [p.dia_source_id for p in points if p.dia_source_id is not None]
     existing = LightCurvePoint.objects.filter(
@@ -660,7 +686,7 @@ def _stored_points(dia_object_id: int, points: Sequence[Point]) -> set[int]:
     LightCurvePoint.objects.bulk_create(new)
     if filled:
         LightCurvePoint.objects.bulk_update(filled, ["dia_source_id"])
-    return {stored.pk for stored in matched}
+    return list({stored.pk: stored for stored in matched}.values())
 
 
 def _qualify(
@@ -812,9 +838,14 @@ def owed_packet(detection: Detection, source: StoredDelivery | None = None) -> P
     Raises:
         LightCurveSpanError: If the light curve spans more than any Rubin
             alert carries.
-        ValueError: If the stored delivery has no point for the detection,
-            or the packet cannot otherwise be built.
+        ValueError: If the detection's light curve was released, the stored
+            delivery has no point for the detection or names a point that
+            no longer exists, or the packet cannot otherwise be built.
     """
+    if detection.light_curve_released_at is not None:
+        raise ValueError(
+            f"The light curve of diaSource {detection.dia_source_id} was released."
+        )
     delivery = _rebuilt_delivery(source or _earliest_delivery(detection), detection)
     points = light_curve_points(delivery)
     check_span(points[0].observed_mjd, points[-1].observed_mjd)
@@ -832,9 +863,19 @@ def _rebuilt_delivery(source: StoredDelivery, detection: Detection) -> Delivery:
         The delivery, with the detection and the other points it carried.
 
     Raises:
-        ValueError: If none of its points is the detection itself.
+        ValueError: If none of its points is the detection itself, or one of
+            the points it names no longer exists.
     """
-    rows = list(source.points.all())
+    rows = list(
+        LightCurvePoint.objects.filter(pk__in=source.point_ids).order_by(
+            "observed_mjd", "band", "pk"
+        )
+    )
+    if len(rows) != len(source.point_ids):
+        raise ValueError(
+            f"Delivery of diaSource {detection.dia_source_id} names "
+            f"{len(source.point_ids) - len(rows)} points that no longer exist."
+        )
     points = {
         row.pk: Point(
             observed_mjd=row.observed_mjd,

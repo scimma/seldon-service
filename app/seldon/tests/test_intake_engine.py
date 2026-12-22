@@ -401,6 +401,66 @@ class PendingDetectionTests(TestCase):
         self.assertIsNone(detection_of(1).owed_at)
 
 
+class DeliveryPointSetTests(TestCase):
+    """Each delivery records the points its alert carried as one sorted list."""
+
+    def test_delivery_records_its_alert_points_sorted(self) -> None:
+        """Babamul's night 2 alert carries nights 1 and 0: its delivery
+        records exactly those three stored points, sorted by key, and no
+        cross-object rows, since all three belong to the object."""
+        process_delivery(
+            delivery(2, "babamul", previous=(point(1), point(0))), THRESHOLDS
+        )
+
+        stored = StoredDelivery.objects.get()
+        expected = sorted(
+            LightCurvePoint.objects.filter(
+                dia_source_id__in=[source_id(0), source_id(1), source_id(2)]
+            ).values_list("pk", flat=True)
+        )
+        self.assertEqual(stored.point_ids, expected)
+        self.assertFalse(stored.cross_points.exists())
+
+    def test_redelivery_keeps_the_first_point_set(self) -> None:
+        """A second Babamul alert for the same detection, now carrying night
+        0 as well, adds no delivery and leaves the first set unchanged."""
+        process_delivery(delivery(2, "babamul", previous=(point(1),)), THRESHOLDS)
+        first = StoredDelivery.objects.get().point_ids
+
+        process_delivery(
+            delivery(2, "babamul", previous=(point(1), point(0))), THRESHOLDS
+        )
+
+        self.assertEqual(StoredDelivery.objects.get().point_ids, first)
+
+    def test_delivery_of_a_released_detection_records_no_points(self) -> None:
+        """Fink qualifies night 1 and its light curve is later released.
+        Lasair then delivers the same detection: the new delivery records
+        no points and no cross-object rows, and no packet can be built."""
+        process_delivery(delivery(1, "fink", ABOVE, previous=(point(0),)), THRESHOLDS)
+        Detection.objects.filter(dia_source_id=source_id(1)).update(
+            light_curve_released_at=RECEIVED + timedelta(days=200)
+        )
+
+        process_delivery(delivery(1, "lasair", ABOVE), THRESHOLDS)
+
+        late = StoredDelivery.objects.get(broker="lasair")
+        self.assertEqual(late.point_ids, [])
+        self.assertFalse(late.cross_points.exists())
+        with self.assertRaises(ValueError):
+            owed_packet(detection_of(1))
+
+    def test_packet_naming_a_missing_point_is_refused(self) -> None:
+        """A delivery's point list has no foreign key, so a point it names
+        can be deleted under it. Rebuilding that packet then raises rather
+        than forecasting from a shorter light curve."""
+        process_delivery(delivery(1, "fink", ABOVE, previous=(point(0),)), THRESHOLDS)
+        LightCurvePoint.objects.filter(dia_source_id=source_id(0)).delete()
+
+        with self.assertRaises(ValueError):
+            owed_packet(detection_of(1))
+
+
 class SkipTests(NoOutcomesMixin, TestCase):
     """Alerts or packets intake cannot use are intake skips, not owed."""
 
@@ -587,8 +647,9 @@ class SweepTests(TestCase):
         qualified object was observed before its qualifying detection, so it
         was never owed: the sweep discards it rather than counting it
         missed, keeping the qualified object and its owed detection. It
-        discards the unqualified object's night 0 with its delivery and its
-        points, and leaves the six-day-old detection waiting."""
+        discards the unqualified object's night 0 with its delivery, keeps
+        that object's points because the object still has a detection, and
+        leaves the six-day-old detection waiting."""
         now = RECEIVED + timedelta(days=7)
         process_delivery(delivery(1, "fink", ABOVE), THRESHOLDS)
         process_delivery(delivery(0, "babamul", previous=()), THRESHOLDS)
@@ -619,12 +680,61 @@ class SweepTests(TestCase):
                 dia_source_id=source_id(0, OTHER_OBJECT_ID)
             ).exists()
         )
-        self.assertFalse(
+        self.assertTrue(
             LightCurvePoint.objects.filter(
                 dia_source_id=source_id(0, OTHER_OBJECT_ID)
             ).exists()
         )
         self.assertEqual(state_of(1, OTHER_OBJECT_ID), Detection.State.PENDING)
+
+    def test_object_with_no_detection_left_is_deleted_with_its_points(
+        self,
+    ) -> None:
+        """When the sweep discards an unqualified object's last detection, it
+        deletes the object and every point stored under it."""
+        process_delivery(delivery(0, "babamul", object_id=OTHER_OBJECT_ID), THRESHOLDS)
+
+        sweep_pending(RECEIVED + timedelta(days=7))
+
+        self.assertFalse(
+            RubinObject.objects.filter(dia_object_id=OTHER_OBJECT_ID).exists()
+        )
+        self.assertFalse(
+            LightCurvePoint.objects.filter(dia_object_id=OTHER_OBJECT_ID).exists()
+        )
+
+    def test_point_another_object_carried_survives_its_object(self) -> None:
+        """An alert of one object carries a point already stored under a
+        second object (same diaSourceId). When the sweep deletes the second
+        object, that point stays, because the first object's delivery still
+        names it; the second object's other points go."""
+        process_delivery(
+            delivery(0, "babamul", previous=(), object_id=OTHER_OBJECT_ID),
+            THRESHOLDS,
+        )
+        shared = LightCurvePoint.objects.get(
+            dia_source_id=source_id(0, OTHER_OBJECT_ID)
+        )
+        later = delivery(
+            1,
+            "babamul",
+            previous=(point(0, object_id=OTHER_OBJECT_ID),),
+            received_at=RECEIVED + timedelta(days=2),
+        )
+        process_delivery(later, THRESHOLDS)
+        carrier = StoredDelivery.objects.get(detection__dia_source_id=source_id(1))
+        self.assertIn(shared.pk, carrier.point_ids)
+        self.assertEqual(
+            list(carrier.cross_points.values_list("point_id", flat=True)),
+            [shared.pk],
+        )
+
+        sweep_pending(RECEIVED + timedelta(days=7))
+
+        self.assertFalse(
+            RubinObject.objects.filter(dia_object_id=OTHER_OBJECT_ID).exists()
+        )
+        self.assertTrue(LightCurvePoint.objects.filter(pk=shared.pk).exists())
 
     def test_sweep_never_touches_owed_detections(self) -> None:
         """Fink qualifies night 0, then Babamul delivers night 1 and is owed

@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+from django.contrib.postgres.fields import ArrayField
 from django.contrib.postgres.indexes import GinIndex
 from django.db import connection, models
 
@@ -121,6 +122,13 @@ class Detection(models.Model):
         qualification: The ``thresholds`` and ``qualifying_event`` in effect
             when the detection became owed, so later setting changes or a
             later qualifying event do not rewrite why it was owed.
+        light_curve_released_at: When retention released the point sets of
+            the detection's deliveries, after its object left the
+            forecasting window; empty while they are kept. A released
+            detection is never forecast again, so its products' stored
+            packets are the record of what it was forecast from. This is a
+            marker, not a state, so night figures and coverage keep counting
+            the detection as owed or missed.
     """
 
     class State(models.TextChoices):
@@ -138,6 +146,7 @@ class Detection(models.Model):
     observed_mjd = models.FloatField()
     owed_at = models.DateTimeField(null=True, blank=True, db_index=True)
     qualification = models.JSONField(default=dict)
+    light_curve_released_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         indexes = [models.Index(fields=["state"])]
@@ -209,8 +218,12 @@ class Delivery(models.Model):
             full-stream source.
         reliability_score: The broker's reliability score, when it sent one.
         sn_like_score: The broker's SN-like score, when it sent one.
-        points: The light-curve points the alert carried, so the light curve
-            it delivered can be rebuilt exactly.
+        point_ids: The primary keys of the light-curve points the alert
+            carried, sorted, so the light curve it delivered can be rebuilt
+            exactly. One value per delivery rather than one row per point:
+            every alert re-sends its object's history, so per-point rows grew
+            with deliveries times light-curve length. Empty for a delivery of
+            a released detection.
         published_at: When the broker published the alert.
         received_at: When the service received it.
         schema_version: The broker's alert schema version.
@@ -230,7 +243,7 @@ class Delivery(models.Model):
     role = models.CharField(max_length=16, choices=Role.choices)
     reliability_score = models.FloatField(null=True, blank=True)
     sn_like_score = models.FloatField(null=True, blank=True)
-    points = models.ManyToManyField(LightCurvePoint, related_name="deliveries")
+    point_ids = ArrayField(models.BigIntegerField(), default=list, blank=True)
     published_at = models.DateTimeField(null=True, blank=True)
     received_at = models.DateTimeField()
     schema_version = models.CharField(max_length=64, blank=True)
@@ -246,6 +259,38 @@ class Delivery(models.Model):
             # Finds each broker's newest delivery without scanning the table.
             models.Index(
                 fields=["broker", "received_at"], name="seldon_delivery_newest"
+            )
+        ]
+
+
+class DeliveryCrossPoint(models.Model):
+    """A light-curve point a delivery carried that belongs to another object.
+
+    A delivery's point ids have no foreign key, so the pending sweep may
+    delete an object's points only when nothing else names them. Points of
+    the delivery's own object are safe because intake and the sweep both
+    hold the object's row lock. A point stored under a different object (an
+    alert can carry a ``diaSourceId`` already stored for another object) is
+    the one reference that crosses objects, so it is also kept here, where
+    the database protects the point from deletion.
+
+    Attributes:
+        delivery: The delivery that carried the point.
+        point: The point, stored under an object other than the one the
+            delivery's detection belongs to.
+    """
+
+    delivery = models.ForeignKey(
+        Delivery, on_delete=models.CASCADE, related_name="cross_points"
+    )
+    point = models.ForeignKey(
+        LightCurvePoint, on_delete=models.PROTECT, related_name="cross_deliveries"
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["delivery", "point"], name="unique_cross_point_per_delivery"
             )
         ]
 
