@@ -190,7 +190,8 @@ def _refresh(
     if complete:
         state.complete = True
         state.updated_at = now
-        state.save(update_fields=["complete", "updated_at"])
+        with transaction.atomic():
+            state.save(update_fields=["complete", "updated_at"])
     logger.info(
         "Comparison refresh: %d refreshed, %d failed, %d rows, %d pending, %.1f s",
         refreshed,

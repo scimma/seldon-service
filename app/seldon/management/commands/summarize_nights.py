@@ -7,8 +7,10 @@ run continues from there. Only one run works at a time: a run that finds
 another holding the summary lock exits without doing anything.
 
 Only the consumer applies migrations, so a run that starts on a new image
-before the consumer has migrated finds no summary table; it exits with an
-error and stores nothing, and the next scheduled run tries again.
+before the consumer has migrated would read tables or columns that do not
+exist yet. It says it is skipped, stores nothing and exits without an
+error, so its Job does not count as failed; the next scheduled run tries
+again.
 """
 
 import logging
@@ -17,11 +19,11 @@ from datetime import timedelta
 from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db import connection
 from django.utils import timezone
 
 from seldon.models import NightSummary
 from seldon.read.night_store import summarize_nights
+from seldon.schema import unapplied_migrations
 
 logger = logging.getLogger("seldon.nights")
 
@@ -64,14 +66,16 @@ class Command(BaseCommand):
             **options: The parsed options.
 
         Raises:
-            CommandError: If the summary table does not exist yet, or a night
-                failed, so the scheduled job's run shows as failed.
+            CommandError: If a night failed, so the scheduled job's run shows
+                as failed.
         """
-        if NightSummary._meta.db_table not in connection.introspection.table_names():
-            raise CommandError(
-                "The night summary table does not exist yet; waiting for the "
-                "consumer to apply migrations."
+        pending = unapplied_migrations()
+        if pending:
+            self.stdout.write(
+                f"{pending} migrations are not applied yet; the consumer applies "
+                "them on start. Skipped; nothing stored."
             )
+            return
         if options["rebuild"]:
             marked = NightSummary.objects.update(fingerprint={})
             logger.info("Marked %d stored nights for recompute", marked)

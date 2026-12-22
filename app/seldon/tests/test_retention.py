@@ -513,16 +513,18 @@ class RetentionConcurrencyTests(TransactionTestCase):
 class CommandTests(TestCase):
     """The scheduled command's guards."""
 
-    def test_unapplied_migrations_stop_the_run(self) -> None:
+    def test_unapplied_migrations_skip_the_run_cleanly(self) -> None:
         """A run on an image the consumer has not migrated to yet changes
-        nothing and fails."""
+        nothing, says it is skipped, and exits without an error, so its Job
+        does not count as failed."""
         owed = owed_detection()
+        out = io.StringIO()
         with mock.patch(
             "seldon.management.commands.release_light_curves.unapplied_migrations",
             return_value=2,
         ):
-            with self.assertRaisesRegex(CommandError, "2 migrations"):
-                call_command("release_light_curves")
+            call_command("release_light_curves", stdout=out)
+        self.assertIn("2 migrations are not applied yet", out.getvalue())
         owed.refresh_from_db()
         self.assertIsNone(owed.light_curve_released_at)
 

@@ -11,6 +11,7 @@ from unittest import mock
 
 from django.core.management import CommandError, call_command
 from django.db import connection, connections
+from django.db.migrations.executor import MigrationExecutor
 from django.test import TransactionTestCase
 
 from seldon.models import NightSummary, NightSummaryState
@@ -72,16 +73,27 @@ class SummarizeNightsCommandTests(SummaryFixture):
 
         self.assertEqual(NightSummary.objects.count(), 10)
 
-    def test_missing_table_is_an_error_and_stores_nothing(self) -> None:
-        """Before the consumer has migrated, the run fails and writes no
-        state."""
-        with mock.patch.object(
-            connection.introspection, "table_names", return_value=[]
-        ):
-            with self.assertRaises(CommandError):
-                run()
 
+class SummarizeNightsBeforeMigrationTests(TransactionTestCase):
+    """A run on a new image that starts before the consumer has migrated."""
+
+    def tearDown(self) -> None:
+        """Leave the test database at the latest schema for other tests."""
+        executor = MigrationExecutor(connection)
+        executor.loader.build_graph()
+        executor.migrate(executor.loader.graph.leaf_nodes())
+
+    def test_run_before_the_consumer_migrated_skips_cleanly(self) -> None:
+        """The database lacks the columns this code reads (as when 0.7.0's
+        run started before 0014 was applied). The run says it is skipped,
+        exits without an error, and stores nothing."""
+        MigrationExecutor(connection).migrate([("seldon", "0013_night_summaries")])
+
+        output = run()
+
+        self.assertIn("migrations are not applied yet", output)
         self.assertFalse(NightSummaryState.objects.exists())
+        self.assertFalse(NightSummary.objects.exists())
 
 
 class SummarizeNightsLockTests(TransactionTestCase):

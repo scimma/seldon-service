@@ -1492,6 +1492,122 @@ class IntakeConsumerTests(TestCase):
         self.assertEqual(len(sleeps), 1)
         self.assertEqual(ConsumerLastCommit.latest(["fink"]), {"fink": start})
 
+    @staticmethod
+    def fail_once(statement: str) -> Callable[..., Any]:
+        """Fail the first query that starts with ``statement``, once.
+
+        Args:
+            statement: The start of the SQL to fail, such as
+                ``'INSERT INTO "seldon_streamgap"'``.
+
+        Returns:
+            A query wrapper for ``connection.execute_wrapper``.
+        """
+        armed = {"on": True}
+
+        def wrapper(execute, sql, params, many, context):  # noqa: ANN001
+            if armed["on"] and sql.upper().startswith(statement.upper()):
+                armed["on"] = False
+                raise OperationalError("database is down")
+            return execute(sql, params, many, context)
+
+        return wrapper
+
+    def run_with_failure(
+        self, statement: str, adapter: FakeAdapter
+    ) -> tuple[IntakeConsumer, list[float]]:
+        """Run a consumer whose first matching write fails, then the rest work.
+
+        A write that breaks the surrounding transaction makes every later
+        query fail, so the consumer backs off on every cycle; the run is
+        stopped after a few backoffs so such a failure ends the test instead
+        of hanging it.
+
+        Args:
+            statement: The start of the SQL to fail once.
+            adapter: The only broker.
+
+        Returns:
+            The consumer and the outage backoffs it slept; idle waits of the
+            zero poll timeout are not counted.
+        """
+        sleeps: list[float] = []
+        consumer: IntakeConsumer
+
+        def sleep(seconds: float) -> None:
+            if seconds:
+                sleeps.append(seconds)
+            if len(sleeps) > 3:
+                consumer.stop()
+
+        consumer = IntakeConsumer(
+            [adapter],
+            THRESHOLDS,
+            intake(),
+            poll_timeout=0.0,
+            clock=FakeClock(datetime(2026, 11, 13, 12, 0, tzinfo=UTC)),
+            sleep=sleep,
+        )
+        empty_polls: list[None] = []
+
+        def stop_after_one_retry_cycle() -> None:
+            empty_polls.append(None)
+            if len(empty_polls) > 1:
+                consumer.stop()
+
+        adapter.on_exhausted = stop_after_one_retry_cycle
+        with (
+            connection.execute_wrapper(self.fail_once(statement)),
+            self.assertLogs("seldon", level="WARNING"),
+        ):
+            consumer.run()
+        return consumer, sleeps
+
+    def test_baseline_insert_failure_leaves_the_connection_usable(self) -> None:
+        """The baseline's INSERT fails once, inside ``bulk_create``'s
+        savepoint-less block. The consumer backs off once and records the
+        baseline on the next cycle, instead of failing every later query."""
+        _, sleeps = self.run_with_failure(
+            'INSERT INTO "seldon_consumerlastcommit"',
+            FakeAdapter(FakeStream("fink", [])),
+        )
+
+        self.assertEqual(len(sleeps), 1)
+        self.assertEqual(
+            ConsumerLastCommit.latest(["fink"]),
+            {"fink": datetime(2026, 11, 13, 12, 0, tzinfo=UTC)},
+        )
+
+    def test_gap_insert_failure_leaves_the_connection_usable(self) -> None:
+        """Storing a reported gap fails once. The consumer backs off once
+        and stores the gap on the next cycle, instead of failing every later
+        query."""
+        started = datetime(2026, 11, 12, 23, 0, tzinfo=UTC)
+        ended = datetime(2026, 11, 13, 2, 30, tzinfo=UTC)
+        adapter = FakeAdapter(
+            FakeStream("babamul", []),
+            gap_reports=[StreamGapReport("babamul", started, ended, GapKind.CONFIRMED)],
+        )
+
+        _, sleeps = self.run_with_failure('INSERT INTO "seldon_streamgap"', adapter)
+
+        self.assertEqual(len(sleeps), 1)
+        self.assertEqual(
+            list(StreamGap.objects.values_list("started_at", "ended_at")),
+            [(started, ended)],
+        )
+
+    def test_comparison_state_failure_leaves_the_connection_usable(self) -> None:
+        """Saving the comparison's state at the end of a refresh fails once.
+        The refresh error is logged and the cycle goes on: the heartbeat is
+        recorded and nothing backs off."""
+        _, sleeps = self.run_with_failure(
+            'UPDATE "seldon_comparisonstate"', FakeAdapter(FakeStream("fink", []))
+        )
+
+        self.assertEqual(sleeps, [])
+        self.assertTrue(ConsumerHeartbeat.objects.exists())
+
     def test_pending_detection_past_seven_days_is_swept(self) -> None:
         """Babamul's recorded alerts leave their detections pending. A
         consumer started more than seven days after they were received
