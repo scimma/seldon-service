@@ -176,7 +176,8 @@ cannot be loaded.
 release_light_curves` hourly. It takes `--time-cap` (seconds, default 600)
 and `--release-after-days` (default 150), releases one object per
 transaction, and leaves what is left for the next run. A run that starts
-before the consumer has migrated exits with an error and changes nothing.
+before the consumer has migrated says it is skipped, changes nothing and
+exits without an error; `summarize_nights` does the same.
 
 **Heads are off until enabled.** A new release's heads do nothing on live
 alerts until an operator runs `model_heads enable`; see

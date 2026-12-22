@@ -490,11 +490,12 @@ class IntakeConsumer:
         if self._baselined or not brokers:
             return True
         try:
-            ConsumerLastCommit.baseline(
-                [broker.adapter.name for broker in brokers],
-                self._instance,
-                min(broker.started for broker in brokers),
-            )
+            with transaction.atomic():
+                ConsumerLastCommit.baseline(
+                    [broker.adapter.name for broker in brokers],
+                    self._instance,
+                    min(broker.started for broker in brokers),
+                )
         except DatabaseError:
             logger.exception("Database error recording broker baselines")
             self._reset_connection()
@@ -606,7 +607,8 @@ class IntakeConsumer:
             Whether it was stored.
         """
         try:
-            self._create_gap(report)
+            with transaction.atomic():
+                self._create_gap(report)
         except DatabaseError:
             logger.exception("Database error storing a %s stream gap", report.broker)
             self._reset_connection()

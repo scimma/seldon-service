@@ -10,8 +10,8 @@ exits without doing anything.
 It judges the window on the wall clock, and only the release function
 takes another time, for tests and rehearsals. Only the consumer applies
 migrations, so a run that starts on a new image before the consumer has
-migrated exits with an error and changes nothing; the next scheduled run
-tries again.
+migrated says it is skipped, changes nothing and exits without an error,
+so its Job does not count as failed; the next scheduled run tries again.
 """
 
 import logging
@@ -71,15 +71,15 @@ class Command(BaseCommand):
             **options: The parsed options.
 
         Raises:
-            CommandError: If the database has not been migrated to this code,
-                or an object could not be released.
+            CommandError: If an object could not be released.
         """
         pending = unapplied_migrations()
         if pending:
-            raise CommandError(
+            self.stdout.write(
                 f"{pending} migrations are not applied yet; the consumer applies "
-                "them on start. Nothing was released."
+                "them on start. Skipped; nothing released."
             )
+            return
         result = release_light_curves(
             timezone.now(),
             timedelta(seconds=options["time_cap"]),

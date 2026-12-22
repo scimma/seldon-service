@@ -8,6 +8,21 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+### Fixed
+
+- `summarize_nights` and `release_light_curves` skip a run that starts
+  before the consumer has applied this image's migrations: they print that
+  they skipped, change nothing and exit without an error, and the next
+  scheduled run does the work. During the 0.7.0 switch-over on DEV a
+  nights-summary run started on the new image before migration 0014 and
+  failed on a column that did not exist yet (#69).
+- The consumer's broker baselines, stored stream gaps and the comparison
+  refresh's final state save each run in their own transaction, so a
+  database error in one of them rolls back only that write. Without that, a
+  failure inside the write broke the surrounding transaction under a test
+  case and the consumer retried forever (#55). Production runs in
+  autocommit and was not affected.
+
 ## [0.7.0] - 2026-12-22
 
 ### Changed
