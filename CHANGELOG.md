@@ -40,43 +40,71 @@ and publishes the images (see `docs/guides/releasing.md`).
 - Forecast workers wait at start until the consumer has applied every
   migration, so a worker on a new image never reads a column that does not
   exist yet.
+- The coverage figures, the stored Nights summaries and the
+  oldest-unclaimed gauge no longer count a released detection as due. The
+  summary rules version is now 2, so `summarize_nights` recomputes every
+  stored night once after this release.
 
 ### Migration
 
 - Migrations 0015 and 0016 convert every delivery's links into its point
   list, check that the two agree, and drop the link table. The conversion
   runs while the consumer starts, so do it in a hold-writers window: on DEV
-  it is expected to take tens of minutes (rehearse it on a restored dump
-  first). Kafka keeps 7 days of alerts, so intake catches up afterwards.
-  Finish the window well before the 17:00 UTC backup, and not on a Sunday
-  near the 19:00 UTC restore test. In the gitops repository:
-  1. Set `holdWriters: true` in `apps/seldon-service/values-dev.yaml` and
-     wait for `kubectl -n seldon-service get deploy` to show the consumer
-     and forecaster at 0.
-  2. Take a dump while writers are held, and wait for it to finish:
+  it is expected to take tens of minutes (rehearse it, and both rollbacks
+  below, on a restored dump first). Kafka keeps 7 days of alerts, so intake
+  catches up afterwards. Start so the rehearsed duration ends well before
+  16:00 UTC (a dump missed at 17:00 can still start an hour late), and not
+  on a Sunday near the 19:00 UTC restore test. The web pod keeps running
+  and shows errors until the migrations finish.
+  1. Merge the gitops change that adds the `releaseLightCurves` CronJob,
+     disabled, so it exists and is suspended with the other jobs.
+  2. Set `holdWriters: true` in `apps/seldon-service/values-dev.yaml`. Wait
+     until `kubectl -n seldon-service get deploy` shows the consumer and
+     forecaster at 0 and `kubectl -n seldon-service get jobs` shows no
+     active job. Check the headroom:
+     `kubectl -n seldon-service exec deploy/seldon-db -- df -h /var/lib/postgresql/data`
+     (DEV: about 105 GB free; the conversion rewrites every delivery row
+     before the link table is dropped).
+  3. Take a dump while writers are held, and wait for it to finish:
      `kubectl -n seldon-service create job --from=cronjob/db-dump db-dump-manual-<YYYYMMDDHHMM>`,
      then `kubectl -n seldon-service wait --for=condition=complete job/db-dump-manual-<YYYYMMDDHHMM> --timeout=2h`.
-  3. Set `image.tag` to this release and `holdWriters: false` in one
+     Its log ends with `dump complete: {"timestamp":"<TS>",...}`. Copy
+     `<TS>.dump` and `<TS>.manifest.json` from `daily/` to `retained/` with
+     rclone as in the gitops `docs/cutover-from-workstation.md` step 4;
+     `daily/` is pruned after 7 days.
+  4. Set `image.tag` to this release and `holdWriters: false` in one
      change. The consumer applies the migrations, logs
      `Converted point sets for deliveries ...`, and starts consuming;
      forecasters start once the migrations are applied.
-  4. Enable the `releaseLightCurves` CronJob for the environment. Every
-     environment needs it, production included, or its point lists are
-     never released.
-- If the parity check fails, migration 0015 raises and the link table is
-  left in place. Keep writers held and back out from the web pod, which
-  runs the new image while writers are held:
-  `kubectl -n seldon-service exec deploy/web -c web -- python manage.py migrate seldon 0013`,
-  then `kubectl -n seldon-service exec deploy/web -c web -- python manage.py showmigrations seldon`
-  should show 0014 and 0015 unapplied. Then set `image.tag` back to the
-  previous release.
-- After 0016 the previous release cannot run against the database. To roll
-  back, hold writers, drop and recreate the database
+  5. Enable the `releaseLightCurves` CronJob. Every environment needs it,
+     production included, or its point lists are never released.
+- If the parity check fails, migration 0015 raises, the link table is
+  left in place, and the consumer restarts and retries the migration. By
+  then step 4 has released the hold, so hold writers again before backing
+  out:
+  1. Set `holdWriters: true` again, keeping the new `image.tag`, and wait
+     for the consumer and forecaster to be at 0. Save the consumer log with
+     the mismatch counts.
+  2. Back out from the web pod, which runs the new image:
+     `kubectl -n seldon-service exec deploy/web -c web -- python manage.py migrate seldon 0013`,
+     then `kubectl -n seldon-service exec deploy/web -c web -- python manage.py showmigrations seldon`
+     should show 0014, 0015 and 0016 unapplied.
+  3. Set `image.tag` back to the previous release and `holdWriters: false`
+     in one change, and leave the release CronJob disabled: the previous
+     release has no such command.
+- After 0016 the previous release cannot run against the database, and a
+  restore loses work: Kafka offsets live on the brokers, so alerts consumed
+  after the step 3 dump are not delivered again, and forecasts stored since
+  are gone. To roll back anyway, hold writers, disable the `serviceAlerts`
+  and `backupAlerts` groups, confirm no writer pod or active job, drop and
+  recreate the database
   (`kubectl -n seldon-service exec -i deploy/seldon-db -- sh -c 'psql -U "$POSTGRES_USER" -d postgres -c "DROP DATABASE seldon WITH (FORCE)" -c "CREATE DATABASE seldon OWNER \"$POSTGRES_USER\""'`,
-  the one destructive step), restore the step 2 dump with the
-  `restore.dumpPath` parameter as in the gitops
-  `docs/cutover-from-workstation.md` step 5, set `image.tag` back to the
-  previous release and clear the parameter before releasing the hold.
+  the one destructive step), and restore `retained/<TS>` with the
+  `restore.dumpPath` parameter and an explicit sync as in the gitops
+  `docs/cutover-from-workstation.md` step 5. Then clear the parameter, set
+  `image.tag` back to the previous release, disable the release CronJob,
+  sync the `monitoring` application so the exporter's grants are restored,
+  release the hold and re-enable the alerts.
 
 ## [0.6.1] - 2026-12-19
 
