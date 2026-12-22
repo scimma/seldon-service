@@ -554,6 +554,10 @@ def _process(
             "observed_mjd": delivery.detection.observed_mjd,
         },
     )
+    if detection.rubin_object_id == rubin_object.pk:
+        # The locked object is already in memory; reading it again through
+        # the detection would cost a query for every later broker delivery.
+        detection.rubin_object = rubin_object
     newly_stored = _record_delivery(delivery, detection)
 
     if delivery.role is BrokerRole.QUALIFYING:
@@ -585,15 +589,22 @@ def _record_delivery(delivery: Delivery, detection: Detection) -> bool:
     Returns:
         Whether the delivery was newly stored.
     """
-    existing = StoredDelivery.objects.filter(
-        detection=detection, broker=delivery.broker
-    )
-    if existing.exists():
-        return False
-    points = _stored_points(
-        delivery.dia_object_id, (delivery.detection, *delivery.previous)
-    )
     released = detection.light_curve_released_at is not None
+    points: list[LightCurvePoint] = []
+
+    def point_ids() -> list[int]:
+        """Store the alert's points, only once the delivery is new.
+
+        Returns:
+            The sorted keys of the points, or none for a released detection.
+        """
+        points.extend(
+            _stored_points(
+                delivery.dia_object_id, (delivery.detection, *delivery.previous)
+            )
+        )
+        return [] if released else sorted(p.pk for p in points)
+
     stored, created = StoredDelivery.objects.get_or_create(
         detection=detection,
         broker=delivery.broker,
@@ -601,7 +612,7 @@ def _record_delivery(delivery: Delivery, detection: Detection) -> bool:
             "role": delivery.role.value,
             "reliability_score": delivery.reliability,
             "sn_like_score": delivery.sn_like_score,
-            "point_ids": [] if released else sorted(p.pk for p in points),
+            "point_ids": point_ids,
             "published_at": delivery.published_at,
             "received_at": delivery.received_at,
             "schema_version": delivery.schema_version,

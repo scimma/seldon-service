@@ -21,7 +21,7 @@ while it runs.
 import logging
 from typing import Any
 
-from django.db import migrations
+from django.db import migrations, transaction
 
 logger = logging.getLogger("seldon.migrations")
 
@@ -67,12 +67,11 @@ ARRAY_MISMATCHES = """
 """
 
 CROSS_MISMATCHES = (
-    "SELECT count(*) FROM (("
+    "WITH links AS MATERIALIZED ("
     + CROSS_LINKS
-    + ") EXCEPT SELECT delivery_id, point_id FROM seldon_deliverycrosspoint) missing"
-    " UNION ALL "
-    "SELECT count(*) FROM (SELECT delivery_id, point_id FROM seldon_deliverycrosspoint"
-    " EXCEPT (" + CROSS_LINKS + ")) extra"
+    + "), stored AS (SELECT delivery_id, point_id FROM seldon_deliverycrosspoint)"
+    " SELECT (SELECT count(*) FROM (SELECT * FROM links EXCEPT SELECT * FROM stored) m)"
+    " + (SELECT count(*) FROM (SELECT * FROM stored EXCEPT SELECT * FROM links) e)"
 )
 
 
@@ -93,13 +92,14 @@ def convert(apps: Any, schema_editor: Any) -> None:
         if first is not None:
             for low in range(first, last + 1, BATCH_SIZE):
                 bounds = {"low": low, "high": low + BATCH_SIZE}
-                cursor.execute(FILL_ARRAYS, bounds)
-                cursor.execute(FILL_CROSS, bounds)
+                with transaction.atomic(using=schema_editor.connection.alias):
+                    cursor.execute(FILL_ARRAYS, bounds)
+                    cursor.execute(FILL_CROSS, bounds)
             logger.info("Converted point sets for deliveries %s to %s", first, last)
         cursor.execute(ARRAY_MISMATCHES)
         arrays = cursor.fetchone()[0]
         cursor.execute(CROSS_MISMATCHES)
-        cross = sum(row[0] for row in cursor.fetchall())
+        cross = cursor.fetchone()[0]
     if arrays or cross:
         raise RuntimeError(
             f"Point-set conversion does not match the links: {arrays} deliveries "

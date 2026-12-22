@@ -85,6 +85,16 @@ def hold_claims_lock_shared() -> None:
         cursor.execute("SELECT pg_advisory_xact_lock_shared(%s)", [CLAIMS_LOCK_KEY])
 
 
+def _hold_claims_lock_exclusive() -> None:
+    """Take the claims lock exclusively until the current transaction ends.
+
+    Each release transaction calls this, so claim creation, which holds the
+    lock shared, never runs while a release is emptying point lists.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(%s)", [CLAIMS_LOCK_KEY])
+
+
 def releasable(now: datetime, release_after: timedelta) -> QuerySet[Detection]:
     """Select the detections whose light curves may be released at ``now``.
 
@@ -147,10 +157,11 @@ def release_light_curves(
     if not locked:
         return ReleaseResult(skipped=True)
     try:
-        object_ids = sorted(
-            set(
-                releasable(now, release_after).values_list("rubin_object_id", flat=True)
-            )
+        object_ids = list(
+            releasable(now, release_after)
+            .values_list("rubin_object_id", flat=True)
+            .order_by("rubin_object_id")
+            .distinct()
         )
         deadline = monotonic() + time_cap.total_seconds()
         released = objects = remaining = 0
@@ -173,7 +184,7 @@ def release_light_curves(
         with connection.cursor() as cursor:
             cursor.execute("SELECT pg_advisory_unlock(%s)", [RETENTION_LOCK_KEY])
     logger.info(
-        "Light-curve release: %d detections of %d objects released, " "%d objects left",
+        "Light-curve release: %d detections of %d objects released, %d objects left",
         released,
         objects,
         remaining,
@@ -186,8 +197,10 @@ def _release_object(
 ) -> int | None:
     """Release one object's releasable detections in one transaction.
 
-    The object's row lock is the one intake and the pending sweep take, so
-    no delivery of the object is stored or discarded meanwhile. Every
+    The claims lock is taken first, then the object's row lock, which is
+    the one intake and the pending sweep take, without waiting for it: an
+    object another process holds is left for the next run, so intake never
+    waits behind a release that is itself waiting for claim creation. Every
     condition is checked again under the locks.
 
     Args:
@@ -200,6 +213,7 @@ def _release_object(
         process held the object.
     """
     with transaction.atomic():
+        _hold_claims_lock_exclusive()
         locked = list(
             RubinObject.objects.select_for_update(skip_locked=True)
             .filter(pk=object_id)
@@ -207,8 +221,6 @@ def _release_object(
         )
         if not locked:
             return None
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT pg_advisory_xact_lock(%s)", [CLAIMS_LOCK_KEY])
         detection_ids = list(
             releasable(now, release_after)
             .filter(rubin_object_id=object_id)

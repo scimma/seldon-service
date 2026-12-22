@@ -33,6 +33,7 @@ from django.db.models import F, Max, Min, Q
 from django.utils import timezone
 from seldon_model_contract import Product, Refusal
 
+from seldon.intake.retention import hold_claims_lock_shared
 from seldon.models import (
     Detection,
     HeadRefusal,
@@ -41,7 +42,6 @@ from seldon.models import (
     OutcomeClaim,
     ProductFailure,
 )
-from seldon.intake.retention import hold_claims_lock_shared
 from seldon.models import Product as StoredProduct
 
 logger = logging.getLogger("seldon.forecasting")

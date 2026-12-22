@@ -676,6 +676,23 @@ class ConvertDeliveryPointsTests(TransactionTestCase):
 
         self.assertIn("seldon_delivery_points", connection.introspection.table_names())
 
+    def test_a_cross_object_row_with_no_link_fails_the_check(self) -> None:
+        """A cross-object row that no link accounts for (here, for a point of
+        the delivery's own object) makes the parity check raise; a rerun
+        cannot remove it."""
+        MigrationExecutor(connection).migrate(self.CONVERTED)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO seldon_deliverycrosspoint (delivery_id, point_id) "
+                "VALUES (%s, %s)",
+                [self.own_delivery.pk, self.points[1].pk],
+            )
+        conversion = import_module("seldon.migrations.0015_convert_delivery_points")
+
+        with connection.schema_editor() as editor:
+            with self.assertRaisesRegex(RuntimeError, "1 cross-object rows"):
+                conversion.convert(None, editor)
+
     def test_backing_out_to_the_old_schema_leaves_nothing_behind(self) -> None:
         """Migrating back to the schema before the change removes the
         cross-object table, the point-list column and the release marker,
