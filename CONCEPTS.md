@@ -23,8 +23,11 @@ One Rubin measurement of an object (a Rubin `diaSource`) that the service has re
 
 Lifecycle: **pending** (received, its object not yet qualified on a detection observed at or before it), then **owed** (products are due), recorded with the wall-clock time it became owed and a snapshot of the qualification behind it (every broker's cuts and the qualifying event in effect). A pending detection is held for a fixed period from its first delivery. When the hold ends, the detection is **missed** if its object qualified on a later detection, and discarded if its object never qualified. What a model made of an owed detection is not part of this lifecycle: each model deployment's enabled heads record an outcome per detection (a product, a refusal, or a service-side failure), at most one per deployment and head, however many brokers deliver it.
 
+### Forecasting window
+The part of an object's life in which the service means to forecast it: from its first few **Detections** until about 100 days after its peak. The service does not observe the peak, so it judges the window's end by a stand-in.
+
 ### Delivery
-One broker's sending of one detection, with the light curve that alert carried and its publication and receipt times. A forecast is made from the earliest-received delivery's light curve. A broker that redelivers the same detection adds no second delivery.
+One broker's sending of one detection, with the light curve that alert carried and its publication and receipt times. A forecast is made from the earliest-received delivery's light curve. A broker that redelivers the same detection adds no second delivery. A delivery keeps the light curve it carried only while its **Detection** can still be forecast; once its object leaves the **Forecasting window** the detection's light curve is released, and the packets kept with its products are the record of what it was forecast from. A released detection keeps its state and is never forecast again.
 
 ### Intake skip
 An alert that intake could not turn into a forecast request, such as one that could not be decoded or held a value the database refused. It is recorded with its broker and reason rather than dropped silently.

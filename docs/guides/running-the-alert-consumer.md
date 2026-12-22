@@ -36,6 +36,7 @@ The consumer reads two kinds of stream:
 - **A packet uses the light curve carried by the alert that delivered the detection**: the detection itself and the earlier detections in that alert. Forced photometry is left out.
 - **Each detection gets at most one outcome per deployment and head**, however many brokers deliver it. The forecast grid and bands for the flux head come from the head's inputs, which default to the package's own (for the reference package: all six LSST bands, one point a day, from the first detection to 60 days past the latest).
 - **A detection owed while a head was off is not covered by it,** unless the operator enabled the head for the first time with `--from` an earlier time. A later revision cannot take effect before the head's latest one, so a gap left by a disable stays uncovered.
+- **Each delivery keeps the list of points its alert carried** while its detection can still be forecast, so the packet can be rebuilt exactly. Once the object's qualifying detection was observed 150 days ago, and the detection has been owed for the pending hold with no live deployment's claim still due, `release_light_curves` empties those lists and marks the detection released. A released detection is never claimed again, including by a head enabled later with `--from`; its products keep the packets they were computed from.
 
 The findings behind these choices are in
 [docs/solutions/broker-intake/lsst-broker-alert-fields.md](../solutions/broker-intake/lsst-broker-alert-fields.md).
@@ -164,11 +165,18 @@ $ run/seldonctl slim_dev down
 1. applies database migrations (`migrate_locked`);
 2. starts polling every enabled broker.
 
-**On start**, each forecaster loads its package and registers its release
-under the digest recorded in its image. It exits before claiming any work if
+**On start**, each forecaster waits until the consumer has applied every
+migration, then loads its package and registers its release under the digest
+recorded in its image. It exits before claiming any work if
 the service refuses the release (a different digest under a registered name and
 version, an unsupported contract version, or a retired release) or the package
 cannot be loaded.
+
+**Releasing light curves.** A scheduled job runs `python manage.py
+release_light_curves` hourly. It takes `--time-cap` (seconds, default 600)
+and `--release-after-days` (default 150), releases one object per
+transaction, and leaves what is left for the next run. A run that starts
+before the consumer has migrated exits with an error and changes nothing.
 
 **Heads are off until enabled.** A new release's heads do nothing on live
 alerts until an operator runs `model_heads enable`; see

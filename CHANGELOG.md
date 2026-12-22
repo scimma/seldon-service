@@ -8,6 +8,76 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+### Changed
+
+- Each delivery records the light-curve points its alert carried as one
+  sorted list of point keys on the delivery itself, instead of one link row
+  per point. Every alert re-sends its object's history, so the link table
+  grew with deliveries times light-curve length: on DEV it held 215M rows,
+  35 of the database's 41 GB, when Babamul's light curves grew to 400-800
+  points this month. A forecast is still built from exactly the points its
+  earliest delivery carried. A point stored under another object than the
+  delivery's (an alert can carry a `diaSourceId` already stored for another
+  object) also gets a cross-object row, so the pending sweep never deletes
+  it (#62).
+- The pending sweep deletes an object's points only when it deletes the
+  object, keeping any point another object's delivery carried. An object
+  that still has detections keeps every point, including one only a
+  discarded alert carried, which was deleted before.
+
+### Added
+
+- `release_light_curves` management command, run hourly by a scheduled job.
+  It empties the point lists of an owed or missed detection's deliveries
+  once its object's qualifying detection was observed at least 150 days
+  ago (`--release-after-days`), the detection has been owed for the
+  pending hold, and no live deployment has a claim for it still due. The
+  detection is marked released and is never claimed again, so a model
+  enabled later with a past effective time does not forecast it; its
+  products and their stored packets, its deliveries' times and the
+  object's points stay. On DEV the first detections become eligible about
+  150 days after intake began, around May 2027.
+- Forecast workers wait at start until the consumer has applied every
+  migration, so a worker on a new image never reads a column that does not
+  exist yet.
+
+### Migration
+
+- Migrations 0015 and 0016 convert every delivery's links into its point
+  list, check that the two agree, and drop the link table. The conversion
+  runs while the consumer starts, so do it in a hold-writers window: on DEV
+  it is expected to take tens of minutes (rehearse it on a restored dump
+  first). Kafka keeps 7 days of alerts, so intake catches up afterwards.
+  Finish the window well before the 17:00 UTC backup, and not on a Sunday
+  near the 19:00 UTC restore test. In the gitops repository:
+  1. Set `holdWriters: true` in `apps/seldon-service/values-dev.yaml` and
+     wait for `kubectl -n seldon-service get deploy` to show the consumer
+     and forecaster at 0.
+  2. Take a dump while writers are held, and wait for it to finish:
+     `kubectl -n seldon-service create job --from=cronjob/db-dump db-dump-manual-<YYYYMMDDHHMM>`,
+     then `kubectl -n seldon-service wait --for=condition=complete job/db-dump-manual-<YYYYMMDDHHMM> --timeout=2h`.
+  3. Set `image.tag` to this release and `holdWriters: false` in one
+     change. The consumer applies the migrations, logs
+     `Converted point sets for deliveries ...`, and starts consuming;
+     forecasters start once the migrations are applied.
+  4. Enable the `releaseLightCurves` CronJob for the environment. Every
+     environment needs it, production included, or its point lists are
+     never released.
+- If the parity check fails, migration 0015 raises and the link table is
+  left in place. Keep writers held and back out from the web pod, which
+  runs the new image while writers are held:
+  `kubectl -n seldon-service exec deploy/web -c web -- python manage.py migrate seldon 0013`,
+  then `kubectl -n seldon-service exec deploy/web -c web -- python manage.py showmigrations seldon`
+  should show 0014 and 0015 unapplied. Then set `image.tag` back to the
+  previous release.
+- After 0016 the previous release cannot run against the database. To roll
+  back, hold writers, drop and recreate the database
+  (`kubectl -n seldon-service exec -i deploy/seldon-db -- sh -c 'psql -U "$POSTGRES_USER" -d postgres -c "DROP DATABASE seldon WITH (FORCE)" -c "CREATE DATABASE seldon OWNER \"$POSTGRES_USER\""'`,
+  the one destructive step), restore the step 2 dump with the
+  `restore.dumpPath` parameter as in the gitops
+  `docs/cutover-from-workstation.md` step 5, set `image.tag` back to the
+  previous release and clear the parameter before releasing the hold.
+
 ## [0.6.1] - 2026-12-19
 
 ### Fixed
