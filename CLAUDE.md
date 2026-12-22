@@ -42,7 +42,8 @@
 ## Project knowledge
 - `docs/solutions/` holds learnings from solved problems (broker data contracts, ML runtime
   limits), with YAML frontmatter (`module`, `tags`, `problem_type`). Search it before working
-  on broker intake, forecasting, or performance.
+  on broker intake, forecasting, performance, or DEV cluster operations (volumes, alert
+  delivery).
 - `CONCEPTS.md` is the shared domain vocabulary (broker roles, detection states, intake
   lag), relevant when orienting to the intake code or discussing its domain terms.
 
