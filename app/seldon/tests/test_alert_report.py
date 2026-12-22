@@ -274,7 +274,6 @@ def database_fingerprint() -> dict[str, tuple[int, str]]:
     """
     fingerprint = {}
     models = list(apps.get_app_config("seldon").get_models())
-    models.append(Delivery.points.through)
     for model in models:
         rows = list(model.objects.order_by("pk").values())
         digest = hashlib.sha256(repr(rows).encode()).hexdigest()

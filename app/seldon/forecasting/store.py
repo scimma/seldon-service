@@ -33,6 +33,7 @@ from django.db.models import F, Max, Min, Q
 from django.utils import timezone
 from seldon_model_contract import Product, Refusal
 
+from seldon.intake.retention import hold_claims_lock_shared
 from seldon.models import (
     Detection,
     HeadRefusal,
@@ -131,7 +132,10 @@ def ensure_claims(deployment: ModelDeployment, scan: ClaimScan | None = None) ->
     The pair is owed when the head's revision in effect at the detection's
     ``owed_at`` (the latest taking effect at or before it) is enabled. Only
     detections owed since the deployment's earliest enabled revision are
-    read, and pairs already claimed are skipped.
+    read, and pairs already claimed are skipped. A detection whose light
+    curve was released is never claimed: its exact packet can no longer be
+    rebuilt. The claims lock, held shared here, waits for a release in
+    progress.
 
     Detections stay owed for good, so with ``scan`` a worker reads only
     detections owed since shortly before its previous scan. It reads every
@@ -185,6 +189,7 @@ def ensure_claims(deployment: ModelDeployment, scan: ClaimScan | None = None) ->
         ) r
         WHERE d.state = %(owed)s
           AND d.owed_at >= %(since)s
+          AND d.light_curve_released_at IS NULL
           AND r.enabled
           AND NOT EXISTS (
               SELECT 1 FROM {OutcomeClaim._meta.db_table} c
@@ -195,7 +200,8 @@ def ensure_claims(deployment: ModelDeployment, scan: ClaimScan | None = None) ->
         ORDER BY d.id, r.head
         ON CONFLICT (detection_id, deployment_id, head) DO NOTHING
     """
-    with connection.cursor() as cursor:
+    with transaction.atomic(), connection.cursor() as cursor:
+        hold_claims_lock_shared()
         cursor.execute(
             sql,
             {

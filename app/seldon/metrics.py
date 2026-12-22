@@ -220,6 +220,9 @@ class SeldonCollector(Collector):
     def _oldest_unclaimed(now: datetime) -> GaugeMetricFamily:
         """The age of the oldest recent owed detection no live deployment claimed.
 
+        A detection whose light curve was released is never claimed, so it
+        is not counted.
+
         Args:
             now: The time the scrape is taken at.
 
@@ -238,6 +241,7 @@ class SeldonCollector(Collector):
             Detection.objects.filter(
                 state=Detection.State.OWED,
                 owed_at__gte=now - UNCLAIMED_LOOKBACK,
+                light_curve_released_at__isnull=True,
             )
             .exclude(Exists(live_claim))
             .aggregate(oldest=Min("owed_at"))["oldest"]

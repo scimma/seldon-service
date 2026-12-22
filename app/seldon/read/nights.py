@@ -108,7 +108,8 @@ NIGHTLY_SUMMARY_DEFINITION = (
 
 #: The rules the stored Nights summaries follow; raise it when the figures a
 #: night's summary holds would change, so every stored night is recomputed.
-SUMMARY_RULES_VERSION = 1
+#: Version 2: a detection whose light curve was released is never due.
+SUMMARY_RULES_VERSION = 2
 
 
 def coverage(
@@ -233,7 +234,8 @@ def _outcomes_by_head(
     for it, or when the head's revision in effect when the detection
     became owed is enabled and no worker has claimed it yet. A retired
     deployment is owed only detections that became owed before it was
-    retired.
+    retired. A detection whose light curve was released is never claimed,
+    so it is not counted as due without a claim.
 
     Args:
         detections: The detections reported on, as a query.
@@ -260,6 +262,11 @@ def _outcomes_by_head(
         lambda: ([], [])
     )
     retired_at: dict[int, datetime | None] = {}
+    released = set(
+        detections.filter(light_curve_released_at__isnull=False).values_list(
+            "pk", flat=True
+        )
+    )
     for deployment_id, head, effective_at, enabled, retired in revisions.order_by(
         "deployment_id", "head", "effective_at", "pk"
     ).values_list(
@@ -277,6 +284,7 @@ def _outcomes_by_head(
                 state != Detection.State.OWED
                 or owed_at is None
                 or detection_id in claimed
+                or detection_id in released
                 or (retired is not None and owed_at >= retired)
             ):
                 continue

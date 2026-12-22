@@ -8,7 +8,9 @@ recorded in the image (``SELDON_WORKER_DIGEST`` or ``--digest``), and then
 turns owed detections into stored outcomes until stopped. A release the
 service refuses (a digest that differs from the one registered for the same
 name and version, an unsupported contract version, or a retired release)
-stops the worker before it claims anything.
+stops the worker before it claims anything. On a new image the worker
+first waits until the consumer has applied every migration, so it never
+reads a column that does not exist yet.
 
 Options:
 
@@ -27,6 +29,7 @@ from seldon_model_contract import PackageNotFoundError, load_package
 from seldon.config.worker import get_worker_settings
 from seldon.deployments import DeploymentRefused
 from seldon.forecasting.worker import start
+from seldon.schema import wait_for_migrations
 
 logger = logging.getLogger("seldon.forecasting")
 
@@ -76,6 +79,7 @@ class Command(BaseCommand):
             package = load_package(settings.package)
         except (PackageNotFoundError, TypeError) as error:
             raise CommandError(str(error)) from error
+        wait_for_migrations()
         try:
             worker = start(package, settings, digest)
         except DeploymentRefused as error:

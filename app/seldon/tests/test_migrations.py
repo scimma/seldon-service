@@ -6,16 +6,21 @@ detection, deployment, and head instead. These tests seed a database at the
 last schema before that change, migrate forward, and check what the stored
 history became.
 
+Later tests check the move of each delivery's per-point links into one
+sorted point list per delivery the same way.
+
 They migrate the test database back and forth, so they need the compose
 ``db`` service; run them with ``run/seldonctl slim_dev test``.
 """
 
 import json
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
 from typing import Any
+from unittest import mock
 
 from django.apps.registry import Apps
-from django.db import connection
+from django.db import IntegrityError, connection
 from django.db.migrations.executor import MigrationExecutor
 from django.test import TransactionTestCase
 
@@ -531,3 +536,207 @@ class OwedStatesTests(TransactionTestCase):
         self.assertEqual({r.code for r in refusals}, {"no_usable_observations"})
         self.assertEqual([r.detail for r in refusals], [{}, {}, {}])
         self.assertEqual(self._model("OutcomeClaim").objects.count(), 9)
+
+
+class ConvertDeliveryPointsTests(TransactionTestCase):
+    """Per-point links become each delivery's sorted point list, with a
+    cross-object row for every point stored under another object, and the
+    link table is dropped only after the two agree."""
+
+    BEFORE = [("seldon", "0013_night_summaries")]
+    CONVERTED = [("seldon", "0015_convert_delivery_points")]
+    LATEST = [("seldon", "0016_drop_delivery_points")]
+
+    def setUp(self) -> None:
+        """Migrate back to the schema with links and seed three deliveries."""
+        executor = MigrationExecutor(connection)
+        executor.migrate(self.BEFORE)
+        self._seed(executor.loader.project_state(self.BEFORE).apps)
+
+    def tearDown(self) -> None:
+        """Leave the test database at the latest schema for other tests."""
+        executor = MigrationExecutor(connection)
+        executor.loader.build_graph()
+        executor.migrate(executor.loader.graph.leaf_nodes())
+
+    def _seed(self, apps: Apps) -> None:
+        """Store deliveries as intake did before the change.
+
+        One carries three points of its own object, one also carries a
+        point stored under another object, and one carries none.
+
+        Args:
+            apps: The model registry at the old schema.
+        """
+        RubinObject = apps.get_model("seldon", "RubinObject")
+        Detection = apps.get_model("seldon", "Detection")
+        Point = apps.get_model("seldon", "LightCurvePoint")
+        Delivery = apps.get_model("seldon", "Delivery")
+        own = RubinObject.objects.create(dia_object_id=1001)
+        other = RubinObject.objects.create(dia_object_id=1002)
+
+        def point(object_id: int, source_id: int, mjd: float) -> Any:
+            return Point.objects.create(
+                dia_object_id=object_id,
+                dia_source_id=source_id,
+                observed_mjd=mjd,
+                observed_key=int(mjd * 1000),
+                band="r",
+                flux=1.0,
+                flux_err=0.1,
+            )
+
+        def delivery(source_id: int, rubin_object: Any, state: str) -> Any:
+            detection = Detection.objects.create(
+                dia_source_id=source_id,
+                rubin_object=rubin_object,
+                state=state,
+                observed_mjd=61000.0,
+            )
+            return Delivery.objects.create(
+                detection=detection,
+                broker="babamul",
+                role="full_stream",
+                received_at=FIRST_RECEIVED,
+            )
+
+        self.points = [point(1001, 100 + n, 61000.0 + n) for n in range(3)]
+        self.shared = point(1002, 200, 61005.0)
+        self.own_delivery = delivery(100, own, "owed")
+        self.own_delivery.points.add(*reversed(self.points))
+        self.cross_delivery = delivery(101, own, "pending")
+        self.cross_delivery.points.add(self.points[0], self.shared)
+        self.empty_delivery = delivery(300, other, "missed")
+
+    def _point_sets(self) -> dict[int, list[int]]:
+        """Read every delivery's point list straight from the table.
+
+        Returns:
+            Delivery key to its stored point list.
+        """
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT id, point_ids FROM seldon_delivery")
+            return dict(cursor.fetchall())
+
+    def _cross_rows(self) -> list[tuple[int, int]]:
+        """Read every cross-object row.
+
+        Returns:
+            ``(delivery, point)`` pairs, sorted.
+        """
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT delivery_id, point_id FROM seldon_deliverycrosspoint "
+                "ORDER BY 1, 2"
+            )
+            return cursor.fetchall()
+
+    def test_links_become_sorted_point_lists_and_cross_rows(self) -> None:
+        """Each delivery's list holds exactly its linked points, sorted; the
+        point stored under another object also gets a cross-object row; a
+        delivery with no links gets an empty list."""
+        MigrationExecutor(connection).migrate(self.CONVERTED)
+
+        sets = self._point_sets()
+        self.assertEqual(sets[self.own_delivery.pk], sorted(p.pk for p in self.points))
+        self.assertEqual(
+            sets[self.cross_delivery.pk],
+            sorted([self.points[0].pk, self.shared.pk]),
+        )
+        self.assertEqual(sets[self.empty_delivery.pk], [])
+        self.assertEqual(self._cross_rows(), [(self.cross_delivery.pk, self.shared.pk)])
+
+    def test_conversion_in_batches_of_one_gives_the_same_result(self) -> None:
+        """Converting one delivery per batch walks the whole key range and
+        gives the same lists and cross-object rows as one batch."""
+        conversion = import_module("seldon.migrations.0015_convert_delivery_points")
+        with mock.patch.object(conversion, "BATCH_SIZE", 1):
+            MigrationExecutor(connection).migrate(self.CONVERTED)
+
+        sets = self._point_sets()
+        self.assertEqual(sets[self.own_delivery.pk], sorted(p.pk for p in self.points))
+        self.assertEqual(sets[self.empty_delivery.pk], [])
+        self.assertEqual(self._cross_rows(), [(self.cross_delivery.pk, self.shared.pk)])
+
+    def test_rerun_after_backing_out_gives_the_same_result(self) -> None:
+        """Backing the conversion out and running it again produces the same
+        lists and no duplicate cross-object rows."""
+        executor = MigrationExecutor(connection)
+        executor.migrate(self.CONVERTED)
+        first = (self._point_sets(), self._cross_rows())
+
+        executor = MigrationExecutor(connection)
+        executor.migrate([("seldon", "0014_delivery_point_ids")])
+        executor = MigrationExecutor(connection)
+        executor.migrate(self.CONVERTED)
+
+        self.assertEqual((self._point_sets(), self._cross_rows()), first)
+
+    def test_a_list_that_disagrees_with_its_links_fails_the_check(self) -> None:
+        """When a converted list no longer matches its links, the parity
+        check raises and the link table is still there."""
+        MigrationExecutor(connection).migrate(self.CONVERTED)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE seldon_delivery SET point_ids = '{}' WHERE id = %s",
+                [self.own_delivery.pk],
+            )
+        conversion = import_module("seldon.migrations.0015_convert_delivery_points")
+
+        with connection.schema_editor() as editor:
+            with self.assertRaisesRegex(RuntimeError, "1 deliveries"):
+                conversion.convert(None, editor)
+
+        self.assertIn("seldon_delivery_points", connection.introspection.table_names())
+
+    def test_a_cross_object_row_with_no_link_fails_the_check(self) -> None:
+        """A cross-object row that no link accounts for (here, for a point of
+        the delivery's own object) makes the parity check raise; a rerun
+        cannot remove it."""
+        MigrationExecutor(connection).migrate(self.CONVERTED)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO seldon_deliverycrosspoint (delivery_id, point_id) "
+                "VALUES (%s, %s)",
+                [self.own_delivery.pk, self.points[1].pk],
+            )
+        conversion = import_module("seldon.migrations.0015_convert_delivery_points")
+
+        with connection.schema_editor() as editor:
+            with self.assertRaisesRegex(RuntimeError, "1 cross-object rows"):
+                conversion.convert(None, editor)
+
+    def test_backing_out_to_the_old_schema_leaves_nothing_behind(self) -> None:
+        """Migrating back to the schema before the change removes the
+        cross-object table, the point-list column and the release marker,
+        so the previous release can run again."""
+        executor = MigrationExecutor(connection)
+        executor.migrate(self.CONVERTED)
+        executor = MigrationExecutor(connection)
+        executor.migrate(self.BEFORE)
+
+        tables = connection.introspection.table_names()
+        self.assertNotIn("seldon_deliverycrosspoint", tables)
+        with connection.cursor() as cursor:
+            columns = {
+                c.name
+                for c in connection.introspection.get_table_description(
+                    cursor, "seldon_delivery"
+                )
+            }
+        self.assertNotIn("point_ids", columns)
+
+    def test_link_table_is_dropped_and_the_list_is_required(self) -> None:
+        """After the last step the link table is gone and a delivery cannot
+        be stored without a point list."""
+        MigrationExecutor(connection).migrate(self.LATEST)
+
+        self.assertNotIn(
+            "seldon_delivery_points", connection.introspection.table_names()
+        )
+        with connection.cursor() as cursor:
+            with self.assertRaises(IntegrityError):
+                cursor.execute(
+                    "UPDATE seldon_delivery SET point_ids = NULL WHERE id = %s",
+                    [self.own_delivery.pk],
+                )
