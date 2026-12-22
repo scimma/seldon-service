@@ -8,6 +8,8 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-22
+
 ### Changed
 
 - Each delivery records the light-curve points its alert carried as one
