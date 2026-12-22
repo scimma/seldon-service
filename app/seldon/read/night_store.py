@@ -26,7 +26,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from django.db import connection, models, transaction
-from django.db.models import Count, F, Max, Value
+from django.db.models import Count, F, Max, Q, Value
 from django.db.models.functions import Floor, TruncDate
 
 from seldon.models import (
@@ -202,16 +202,24 @@ def current_fingerprints(empty: Fingerprint) -> dict[date, Fingerprint]:
         its figures are computed from, with the newest head revision and
         the summary rules version.
     """
+    # Whether a detection's light curve was released changes whether it can
+    # still be due, so released detections are counted apart.
     detections: dict[date, list[list[Any]]] = defaultdict(list)
-    for day, state, count in (
+    for day, state, released, count in (
         Detection.objects.filter(state__in=COVERED_STATES)
-        .annotate(day=_observation_day("observed_mjd"))
-        .values("day", "state")
+        .annotate(
+            day=_observation_day("observed_mjd"),
+            released=models.ExpressionWrapper(
+                Q(light_curve_released_at__isnull=False),
+                output_field=models.BooleanField(),
+            ),
+        )
+        .values("day", "state", "released")
         .annotate(count=Count("id"))
-        .order_by("day", "state")
-        .values_list("day", "state", "count")
+        .order_by("day", "state", "released")
+        .values_list("day", "state", "released", "count")
     ):
-        detections[_night_of_day(day)].append([state, count])
+        detections[_night_of_day(day)].append([state, released, count])
 
     claims: dict[date, list[list[Any]]] = defaultdict(list)
     for day, deployment_id, head, state, count in (

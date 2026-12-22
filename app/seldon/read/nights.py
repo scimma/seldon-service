@@ -108,7 +108,8 @@ NIGHTLY_SUMMARY_DEFINITION = (
 
 #: The rules the stored Nights summaries follow; raise it when the figures a
 #: night's summary holds would change, so every stored night is recomputed.
-SUMMARY_RULES_VERSION = 1
+#: Version 2: a detection whose light curve was released is never due.
+SUMMARY_RULES_VERSION = 2
 
 
 def coverage(

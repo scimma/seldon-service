@@ -6,21 +6,25 @@ owed time and the release time where the case needs them. These need the
 compose ``db`` service; run them with ``run/seldonctl slim_dev test``.
 """
 
+import io
 import threading
 from datetime import datetime, timedelta
 from typing import Any
 from unittest import mock
 
 from django.core.management import CommandError, call_command
-from django.db import OperationalError, connection, transaction
+from django.db import DatabaseError, OperationalError, connection, transaction
 from django.test import TestCase, TransactionTestCase
+from django.utils import timezone
 from prometheus_client import CollectorRegistry
 
 from seldon.forecasting import store
 from seldon.forecasting.worker import start
 from seldon.intake.engine import process_delivery, sweep_pending
+from seldon.intake import retention
 from seldon.intake.retention import (
     CLAIMS_LOCK_KEY,
+    RETENTION_LOCK_KEY,
     release_light_curves,
 )
 from seldon.metrics import SeldonCollector
@@ -32,8 +36,10 @@ from seldon.models import (
     OutcomeClaim,
     Product,
 )
+from seldon.models import night_of
 from seldon.read import mjd_to_utc
-from seldon.read.nights import coverage
+from seldon.read.night_store import summarize_nights
+from seldon.read.nights import coverage, live_nightly_summary, nightly_summary
 from seldon.schema import wait_for_migrations
 from seldon.tests.test_forecast_worker import (
     CLASSES,
@@ -347,6 +353,31 @@ class ReleasedDetectionClaimTests(TestCase):
         self.assertEqual(value, 0.0)
 
 
+class StoredNightTests(TransactionTestCase):
+    """A stored night summary follows a release like the live figures do."""
+
+    def test_released_detection_stops_being_due_in_the_stored_night(self) -> None:
+        """An owed detection under an enabled head, never claimed, is due in
+        the stored night. After its light curve is released, the next
+        summary run recomputes that night, and the stored figures match the
+        live ones: it is no longer due."""
+        owed = owed_detection()
+        worker = start(StubPackage(), worker_settings())
+        enable(worker.deployment, CLASSES)
+        night = night_of(mjd_to_utc(owed.observed_mjd))
+        summarize_nights(PAST_WINDOW, timedelta(minutes=5))
+        stored_before = nightly_summary(night, night)["nights"][0]
+        self.assertEqual(sum(head["due"] for head in stored_before["heads"]), 1)
+
+        Detection.objects.filter(pk=owed.pk).update(light_curve_released_at=PAST_WINDOW)
+        summarize_nights(PAST_WINDOW, timedelta(minutes=5))
+
+        stored = nightly_summary(night, night)["nights"][0]
+        live = live_nightly_summary(night, night)["nights"][0]
+        self.assertEqual(stored["heads"], live["heads"])
+        self.assertEqual(sum(head["due"] for head in stored["heads"]), 0)
+
+
 class ClaimsLockTests(TransactionTestCase):
     """Claim creation waits while a release holds the claims lock."""
 
@@ -385,6 +416,100 @@ class ClaimsLockTests(TransactionTestCase):
         self.assertFalse(OutcomeClaim.objects.exists())
 
 
+class RetentionConcurrencyTests(TransactionTestCase):
+    """Release never waits on another process: it skips and leaves work."""
+
+    def hold_in_another_connection(self, sql: str, params: list[Any]):
+        """Run a statement in another connection, inside an open transaction.
+
+        Args:
+            sql: The locking statement.
+            params: Its parameters.
+
+        Returns:
+            A function that ends the transaction and closes the connection.
+        """
+        held = threading.Event()
+        done = threading.Event()
+
+        def hold() -> None:
+            try:
+                with transaction.atomic(), connection.cursor() as cursor:
+                    cursor.execute(sql, params)
+                    held.set()
+                    done.wait(10)
+            finally:
+                connection.close()
+
+        holder = threading.Thread(target=hold)
+        holder.start()
+        held.wait(10)
+
+        def release() -> None:
+            done.set()
+            holder.join()
+
+        return release
+
+    def test_run_while_another_holds_the_retention_lock_does_nothing(self) -> None:
+        """A run that finds the retention lock held by another session
+        releases nothing and says it skipped."""
+        owed = owed_detection()
+        end = self.hold_in_another_connection(
+            "SELECT pg_advisory_xact_lock(%s)", [RETENTION_LOCK_KEY]
+        )
+        try:
+            result = release(PAST_WINDOW)
+        finally:
+            end()
+
+        self.assertTrue(result.skipped)
+        owed.refresh_from_db()
+        self.assertIsNone(owed.light_curve_released_at)
+
+    def test_object_held_by_another_process_is_left_for_the_next_run(self) -> None:
+        """With one object's row locked elsewhere, as intake or the sweep would
+        hold it, the run releases the other object at once and counts the
+        held one as remaining instead of waiting for it."""
+        held = owed_detection()
+        free = owed_detection(object_id=OBJECT_ID + 1)
+        end = self.hold_in_another_connection(
+            "SELECT id FROM seldon_rubinobject WHERE id = %s FOR UPDATE",
+            [held.rubin_object_id],
+        )
+        try:
+            result = release(PAST_WINDOW)
+        finally:
+            end()
+
+        self.assertEqual((result.released, result.remaining), (1, 1))
+        held.refresh_from_db()
+        free.refresh_from_db()
+        self.assertIsNone(held.light_curve_released_at)
+        self.assertIsNotNone(free.light_curve_released_at)
+
+    def test_release_waits_for_claim_creation_in_progress(self) -> None:
+        """While claim creation holds the claims lock shared, a release
+        cannot empty a point list: under a lock timeout the object counts as
+        failed and stays unreleased."""
+        owed = owed_detection()
+        end = self.hold_in_another_connection(
+            "SELECT pg_advisory_xact_lock_shared(%s)", [CLAIMS_LOCK_KEY]
+        )
+        try:
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute("SET LOCAL lock_timeout = '300ms'")
+                with self.assertLogs("seldon.intake", "ERROR"):
+                    result = release(PAST_WINDOW)
+        finally:
+            end()
+
+        self.assertEqual((result.released, result.failed), (0, 1))
+        owed.refresh_from_db()
+        self.assertIsNone(owed.light_curve_released_at)
+
+
 class CommandTests(TestCase):
     """The scheduled command's guards."""
 
@@ -401,9 +526,76 @@ class CommandTests(TestCase):
         owed.refresh_from_db()
         self.assertIsNone(owed.light_curve_released_at)
 
+    def test_command_releases_past_the_window_and_keeps_inside_it(self) -> None:
+        """The command judges the window on the wall clock: a detection
+        whose object qualified long ago is released, and a window longer
+        than that keeps it."""
+        kept = owed_detection()
+        days = (timezone.now() - QUALIFIED).days + 30
+        out = io.StringIO()
+        call_command("release_light_curves", f"--release-after-days={days}", stdout=out)
+        kept.refresh_from_db()
+        self.assertIsNone(kept.light_curve_released_at)
+
+        call_command("release_light_curves", stdout=out)
+
+        kept.refresh_from_db()
+        self.assertIsNotNone(kept.light_curve_released_at)
+        self.assertIn("Released 1 detections of 1 objects", out.getvalue())
+
+    def test_failing_object_is_reported_and_the_rest_released(self) -> None:
+        """A database error on one object is logged and counted; the run
+        releases the next object and the command reports the failure."""
+        owed_detection()
+        later = owed_detection(object_id=OBJECT_ID + 1)
+        real = retention._release_object
+        first = Detection.objects.get(dia_source_id=source_id(1)).rubin_object_id
+
+        def flaky(object_id: int, *args: Any) -> int | None:
+            if object_id == first:
+                raise DatabaseError("boom")
+            return real(object_id, *args)
+
+        with mock.patch.object(retention, "_release_object", side_effect=flaky):
+            with self.assertLogs("seldon.intake", "ERROR"):
+                with self.assertRaisesRegex(CommandError, "1 objects could not"):
+                    call_command("release_light_curves", stdout=io.StringIO())
+
+        later.refresh_from_db()
+        self.assertIsNotNone(later.light_curve_released_at)
+
 
 class MigrationWaitTests(TestCase):
     """Processes on a new image wait for the consumer's migrations."""
+
+    def test_forecast_worker_waits_before_registering(self) -> None:
+        """The worker command waits for migrations before it registers its
+        release, so it never claims against an unmigrated schema."""
+        order: list[str] = []
+
+        class Registered(Exception):
+            """Stops the command once it registers."""
+
+        def register(*args: Any, **kwargs: Any) -> None:
+            order.append("start")
+            raise Registered
+
+        command = "seldon.management.commands.forecast_worker"
+        with (
+            mock.patch(
+                f"{command}.get_worker_settings", return_value=worker_settings()
+            ),
+            mock.patch(f"{command}.load_package", return_value=StubPackage()),
+            mock.patch(
+                f"{command}.wait_for_migrations",
+                side_effect=lambda: order.append("wait"),
+            ),
+            mock.patch(f"{command}.start", side_effect=register),
+        ):
+            with self.assertRaises(Registered):
+                call_command("forecast_worker")
+
+        self.assertEqual(order, ["wait", "start"])
 
     def test_waits_until_every_migration_is_applied(self) -> None:
         """With one migration unapplied, the wait sleeps until none is."""

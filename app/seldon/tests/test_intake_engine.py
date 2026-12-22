@@ -8,6 +8,7 @@ Every expected value is written out from the scenario: which detections are
 owed, which brokers delivered them, and which points each alert carried.
 """
 
+import dataclasses
 import os
 import subprocess
 import sys
@@ -449,6 +450,33 @@ class DeliveryPointSetTests(TestCase):
         self.assertFalse(late.cross_points.exists())
         with self.assertRaises(ValueError):
             owed_packet(detection_of(1))
+
+    def test_delivery_naming_another_object_marks_its_points_cross_object(
+        self,
+    ) -> None:
+        """Fink stores night 1 under the object. Lasair then delivers the same
+        diaSourceId, without scores, under a second diaObjectId, carrying an earlier point
+        intake stores under that second object. The detection stays under
+        the first object, so that point is cross-object for Lasair's
+        delivery and gets a cross-object row."""
+        process_delivery(delivery(1, "fink", ABOVE), THRESHOLDS)
+        renamed = dataclasses.replace(
+            delivery(1, "lasair", previous=(point(0, object_id=OTHER_OBJECT_ID),)),
+            dia_object_id=OTHER_OBJECT_ID,
+        )
+
+        process_delivery(renamed, THRESHOLDS)
+
+        other_point = LightCurvePoint.objects.get(
+            dia_source_id=source_id(0, OTHER_OBJECT_ID)
+        )
+        self.assertEqual(other_point.dia_object_id, OTHER_OBJECT_ID)
+        lasair = StoredDelivery.objects.get(broker="lasair")
+        self.assertEqual(lasair.detection.rubin_object.dia_object_id, OBJECT_ID)
+        self.assertEqual(
+            list(lasair.cross_points.values_list("point_id", flat=True)),
+            [other_point.pk],
+        )
 
     def test_packet_naming_a_missing_point_is_refused(self) -> None:
         """A delivery's point list has no foreign key, so a point it names

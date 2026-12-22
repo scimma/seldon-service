@@ -71,7 +71,8 @@ class Command(BaseCommand):
             **options: The parsed options.
 
         Raises:
-            CommandError: If the database has not been migrated to this code.
+            CommandError: If the database has not been migrated to this code,
+                or an object could not be released.
         """
         pending = unapplied_migrations()
         if pending:
@@ -91,3 +92,8 @@ class Command(BaseCommand):
             f"Released {result.released} detections of {result.objects} objects; "
             f"{result.remaining} objects left."
         )
+        if result.failed:
+            raise CommandError(
+                f"{result.failed} objects could not be released; see the log. "
+                "The next run tries them again."
+            )

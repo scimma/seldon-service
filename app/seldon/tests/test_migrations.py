@@ -17,6 +17,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from typing import Any
+from unittest import mock
 
 from django.apps.registry import Apps
 from django.db import IntegrityError, connection
@@ -642,6 +643,18 @@ class ConvertDeliveryPointsTests(TransactionTestCase):
             sets[self.cross_delivery.pk],
             sorted([self.points[0].pk, self.shared.pk]),
         )
+        self.assertEqual(sets[self.empty_delivery.pk], [])
+        self.assertEqual(self._cross_rows(), [(self.cross_delivery.pk, self.shared.pk)])
+
+    def test_conversion_in_batches_of_one_gives_the_same_result(self) -> None:
+        """Converting one delivery per batch walks the whole key range and
+        gives the same lists and cross-object rows as one batch."""
+        conversion = import_module("seldon.migrations.0015_convert_delivery_points")
+        with mock.patch.object(conversion, "BATCH_SIZE", 1):
+            MigrationExecutor(connection).migrate(self.CONVERTED)
+
+        sets = self._point_sets()
+        self.assertEqual(sets[self.own_delivery.pk], sorted(p.pk for p in self.points))
         self.assertEqual(sets[self.empty_delivery.pk], [])
         self.assertEqual(self._cross_rows(), [(self.cross_delivery.pk, self.shared.pk)])
 

@@ -64,6 +64,9 @@ class ReleaseResult:
         objects: How many objects they belonged to.
         remaining: How many eligible objects were left for the next run,
             because the time cap passed or another process held them.
+        failed: How many objects could not be released because of a
+            database error other than another process's concurrent work;
+            each is logged and tried again by the next run.
         skipped: Whether another run held the retention lock, so nothing
             was done.
     """
@@ -71,6 +74,7 @@ class ReleaseResult:
     released: int = 0
     objects: int = 0
     remaining: int = 0
+    failed: int = 0
     skipped: bool = False
 
 
@@ -139,7 +143,9 @@ def release_light_curves(
     Only one run works at a time: a run that finds another holding the
     retention lock does nothing. The time cap is measured from the end of
     the scan, so every run makes progress; objects left when it passes, or
-    held by another process, are counted as remaining for the next run.
+    held by another process, are counted as remaining for the next run. An
+    object whose release fails is logged and counted, and the run goes on to
+    the next one, so one failing object never holds up the rest.
 
     Args:
         now: The time the release is judged for, on the caller's clock.
@@ -164,7 +170,7 @@ def release_light_curves(
             .distinct()
         )
         deadline = monotonic() + time_cap.total_seconds()
-        released = objects = remaining = 0
+        released = objects = remaining = failed = 0
         for position, object_id in enumerate(object_ids):
             if monotonic() >= deadline:
                 remaining += len(object_ids) - position
@@ -173,7 +179,11 @@ def release_light_curves(
                 count = _release_object(object_id, now, release_after)
             except DatabaseError as exc:
                 if not is_concurrency_conflict(exc):
-                    raise
+                    logger.exception(
+                        "Light-curve release failed for object %s", object_id
+                    )
+                    failed += 1
+                    continue
                 count = None
             if count is None:
                 remaining += 1
@@ -184,12 +194,16 @@ def release_light_curves(
         with connection.cursor() as cursor:
             cursor.execute("SELECT pg_advisory_unlock(%s)", [RETENTION_LOCK_KEY])
     logger.info(
-        "Light-curve release: %d detections of %d objects released, %d objects left",
+        "Light-curve release: %d detections of %d objects released, "
+        "%d objects left, %d failed",
         released,
         objects,
         remaining,
+        failed,
     )
-    return ReleaseResult(released=released, objects=objects, remaining=remaining)
+    return ReleaseResult(
+        released=released, objects=objects, remaining=remaining, failed=failed
+    )
 
 
 def _release_object(

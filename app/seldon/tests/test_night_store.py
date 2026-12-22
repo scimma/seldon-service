@@ -282,7 +282,9 @@ class SummarizeTests(SummaryFixture):
         summarize_nights(NOW, NO_CAP)
 
         later = NOW + timedelta(hours=1)
-        with mock.patch.object(night_store, "SUMMARY_RULES_VERSION", 2):
+        with mock.patch.object(
+            night_store, "SUMMARY_RULES_VERSION", night_store.SUMMARY_RULES_VERSION + 1
+        ):
             result = summarize_nights(later, NO_CAP)
 
         self.assertEqual(result.summarized, 11)
