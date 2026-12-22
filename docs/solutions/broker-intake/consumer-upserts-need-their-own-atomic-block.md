@@ -23,7 +23,7 @@ tags: [consumer, tests, database-outage, transaction, savepoint, bulk-create, up
 
 Adding the consumer heartbeat (scimma/seldon-service#41) made `test_baseline_is_retried_after_a_database_error` in `app/seldon/tests/test_consume_alerts.py` hang forever. The heartbeat write was a `ConsumerHeartbeat.beat(...)` upsert, called with a `try`/`except DatabaseError` but no `transaction.atomic()` of its own.
 
-Fixing scimma/seldon-service#55 found the same defect in three more steps: the broker baselines (`ConsumerLastCommit.baseline`, a `bulk_create`), `_store_gap` (`StreamGap.objects.create`) and the comparison refresh's final `state.save(...)` in `app/seldon/comparison/refresh.py`. The last two are plain `save()` calls, not upserts.
+Fixing scimma/seldon-service#55 (in scimma/seldon-service#70) found the same defect in three more steps: the broker baselines (`ConsumerLastCommit.baseline`, a `bulk_create`), `_store_gap` (`StreamGap.objects.create`) and the comparison refresh's final `state.save(...)` in `app/seldon/comparison/refresh.py`. The last two are plain `save()` calls, not upserts.
 
 ## Symptoms
 
@@ -67,4 +67,5 @@ In production the consumer runs in autocommit, the inner block is the outermost 
 
 - scimma/seldon-service#41
 - scimma/seldon-service#55
+- scimma/seldon-service#70 (the fix for #55)
 - `docs/solutions/broker-intake/consumer-housekeeping-for-derived-data-must-not-stop-intake.md` (the error policy such a step follows)

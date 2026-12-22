@@ -1,7 +1,7 @@
 ---
 title: An API request over its time budget can be paying for Django model instances, not SQL
 date: 2026-12-08
-last_updated: 2026-12-19
+last_updated: 2026-12-22
 category: performance-issues
 module: read-api
 problem_type: performance_issue
@@ -140,8 +140,8 @@ The fix in scimma/seldon-service#52 takes the per-request cost off the volume en
 - The `summarize_nights` command (`app/seldon/management/commands/summarize_nights.py`,
   logic in `app/seldon/read/night_store.py`) recomputes the current night, any night with
   no stored summary, and any older night whose input fingerprint changed, under an
-  advisory lock and a time cap. The fingerprint counts detections by observation night and
-  state, outcome claims per head and state, products by stored night per head, the newest
+  advisory lock and a time cap. The fingerprint counts detections by observation night, state
+  and whether their light curve was released, outcome claims per head and state, products by stored night per head, the newest
   head revision, and the summary rules version. It runs every 5 minutes as a Kubernetes
   CronJob outside the alert consumer (ncsa-caps-rse/seldon-k8s-gitops!23). The comparison
   refresh, by contrast, runs inside the consumer

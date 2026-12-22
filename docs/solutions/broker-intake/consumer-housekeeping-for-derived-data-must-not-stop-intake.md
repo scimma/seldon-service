@@ -1,7 +1,7 @@
 ---
 title: A consumer housekeeping step for derived data must not stop intake when it fails
 date: 2026-12-08
-last_updated: 2026-12-19
+last_updated: 2026-12-22
 category: broker-intake
 module: broker-intake
 problem_type: design_pattern
@@ -72,4 +72,4 @@ self._next_refresh = now + self._refresh_interval
 return True
 ```
 
-Related: `consumer-tests-need-a-fixed-clock.md` in this directory covers how the consumer's housekeeping steps are tested with a fixed clock.
+Related: `consumer-tests-need-a-fixed-clock.md` in this directory covers why consumer restart tests must give `IntakeConsumer` the alerts' own clock, so the startup sweep of pending detections does not depend on the day the test runs.

@@ -1,7 +1,7 @@
 ---
 title: Consumer tests with fixed alert times must give IntakeConsumer the same clock
 date: 2026-12-06
-last_updated: 2026-12-19
+last_updated: 2026-12-22
 category: broker-intake
 module: broker-intake
 problem_type: test_failure
@@ -67,8 +67,10 @@ The fix landed in scimma/seldon-service#21.
 - `IntakeConsumer.__init__` in
   `app/seldon/management/commands/consume_alerts.py` defaults `clock` to
   `utc_now`, the wall clock.
-- `IntakeConsumer.run()` calls `_sweep_if_due` before polling, and the first
-  call always sweeps: it runs `sweep_pending(self._clock())`.
+- Each loop of `IntakeConsumer.run()` runs `_cycle`, which calls `_sweep_if_due`
+  before polling any broker. The first call always sweeps once it takes the
+  housekeeping lock, which a lone test consumer always gets: it runs
+  `sweep_pending(now)` with `now = self._clock()`.
 - `sweep_pending` in `app/seldon/intake/engine.py` discards every pending
   detection first delivered at or before `now - PENDING_HOLD` (seven days),
   together with its deliveries.
