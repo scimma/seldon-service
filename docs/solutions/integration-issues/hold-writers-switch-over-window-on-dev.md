@@ -1,6 +1,7 @@
 ---
 title: A hold-writers migration window on DEV - releasing the hold resumes the nightly dump, and the retain copy can stay in the cluster
 date: 2026-12-22
+last_updated: 2026-12-22
 category: integration-issues
 module: dev-cluster
 problem_type: workflow_issue
@@ -21,14 +22,14 @@ The 0.7.0 switch-over (scimma/seldon-service#67, CHANGELOG `### Migration` for 0
 
 The window was planned to end "well before 16:00 UTC because of the 17:00 backup". That reasoning was wrong in both directions:
 
-- While writers are held, the `db-dump` CronJob is suspended (`suspend: {{ .Values.holdWriters }}` in `apps/seldon-service/templates/cronjob-backup.yaml` of ncsa-caps-rse/seldon-k8s-gitops, as for `nights-summary`, `release-light-curves` and `db-restore-test`). A window that is still held at 17:00 does not collide with the nightly dump; it skips it.
+- While writers are held, the `db-dump` CronJob is suspended (`suspend: {{ .Values.holdWriters }}` in `apps/seldon-service/templates/cronjob-backup.yaml` of ncsa-caps-rse/seldon-k8s-gitops, as for `nights-summary`, `release-light-curves` and `db-restore-test`). A window that is still held at 17:00 does not collide with the nightly dump while it stays held. The CronJob also sets `startingDeadlineSeconds: 3600`, and Kubernetes starts a run missed while suspended as soon as the CronJob is un-suspended within that deadline, so the 17:00 dump is skipped only when the hold is released after 18:00 UTC.
 - Releasing the hold un-suspends every CronJob in the same sync that starts the consumer's migrations. The hold was released at 16:53 UTC, the conversion ran 16:56 to 17:21, and the nightly dump started at 17:00 inside it. Dump `20261222T170002Z` therefore holds a half-converted database (0014 applied, 0015 part-way).
 
 The same sync also started a `nights-summary` run on the new image before 0014 was applied; it failed on a missing column (scimma/seldon-service#69, fixed in #70 so scheduled commands skip while migrations are pending).
 
 ## Guidance
 
-**Time the release of the hold, not the hold.** The risk is a migration still running when 17:00 UTC arrives after the hold is released. Either release the hold early enough that the migrations finish before 17:00 (allow about twice the workstation rehearsal time: 0.7.0 took 12 min on the workstation and 25 min on DEV, whose DB pod is limited to 2 CPUs), or release it after 17:00 and accept that day's skipped nightly dump, which the pre-window dump replaces. A held window that runs past 17:00 is fine.
+**Time the release of the hold, not the hold.** The risk is a migration still running when 17:00 UTC arrives after the hold is released. Either release the hold early enough that the migrations finish before 17:00 (allow about twice the workstation rehearsal time: 0.7.0 took 12 min on the workstation and 25 min on DEV, whose DB pod is limited to 2 CPUs), or release it after 18:00 UTC, once the missed 17:00 run is past its one-hour starting deadline, and accept that day's skipped nightly dump, which the pre-window dump replaces. Releasing between 17:00 and 18:00 starts the missed dump at once, inside the migrations. A held window that runs past 17:00 is fine as long as the release waits for that deadline.
 
 **For rollback, use the pre-window dump in `retained/`,** never a nightly dump taken the same evening without checking when it ran against the consumer's `Applying ...` and `... OK` log lines. A mid-conversion dump would still restore (a resumable conversion migration continues where it stopped), but it is not the pre-migration state a rollback needs.
 

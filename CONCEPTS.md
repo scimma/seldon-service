@@ -69,3 +69,10 @@ The contract's closed list of survey names and each survey's band spellings. Pac
 
 ### Model deployment
 One model package release that the service runs, identified by package name, version, contract version and artifact digest. Several deployments can run at once on the same live alerts; each owes every owed detection at most one outcome per enabled head: a product, a refusal, or a service-side failure.
+
+## Operations
+
+### Hold-writers window
+A release step in which every writer of the service's database (the alert consumer and the forecasters) is held stopped and its scheduled jobs are suspended, so that the release's migrations start from a dump taken during the hold and run with nothing else writing.
+
+Releasing the hold starts the writers and resumes the scheduled jobs in the same step, including the nightly dump, and a scheduled run missed during the hold can still start when the hold is released. What has to be timed against the nightly dump is the release of the hold, not the hold itself.

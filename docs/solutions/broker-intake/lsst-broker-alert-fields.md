@@ -4,7 +4,7 @@ date: 2026-11-13
 module: broker-intake
 problem_type: data-contract
 tags: [lsst, rubin, brokers, fink, lasair, babamul, kafka, zero-point, latency, partitions]
-last_updated: 2026-12-19
+last_updated: 2026-12-22
 ---
 
 # LSST broker alerts - what Fink, Lasair, and Babamul actually carry
@@ -103,7 +103,7 @@ Intake drops forced photometry from all three brokers: Fink's `prvDiaForcedSourc
 
 - **Babamul delivered all 300 sampled Fink detections**, a median of 3.8 minutes before Fink (p90 8.3 min).
 - **Fink and Lasair select mostly different objects:** only 48 of the 173 objects in the Fink sample were Lasair SN/NT.
-- **The service's own Lasair filter had no live night yet** when this was written. The figures above come from a public filter with the same cut.
+- **The service's own Lasair filter had no live night yet** when this was written. The figures above come from a public filter with the same cut. Its first live night (2026-11-14) is in [docs/reports/2026-11-15-live-check-night-2026-11-14.md](../../reports/2026-11-15-live-check-night-2026-11-14.md).
 
 **Reading Fink from this host is bandwidth-bound.** The link gave about 0.11 MB/s. *Corrected:* the 2026-11-15 capture measured 0.143 MB/s, which at about 187 KB a message is about 2,750 alerts an hour. That is less than twice the 2026-11-14 Fink burst, so the link is a known external limit ([docs/reports/2026-11-15-intake-cost-breakdown.md](../../reports/2026-11-15-intake-cost-breakdown.md)).
 
@@ -158,6 +158,6 @@ to 60 days past the last:
 
 ## Open after this probe
 
-- **Lasair:** measure the service filter's live latency and nightly volume once it has run through a Rubin night.
+- **Lasair:** answered by the first live night, 2026-11-14 ([docs/reports/2026-11-15-live-check-night-2026-11-14.md](../../reports/2026-11-15-live-check-night-2026-11-14.md)): 4,864 deliveries of 3,905 objects, published a median of 4.5 min (p90 5.9 min) after observation.
 - **Fink CATS:** confirm which class `cats_class` 11 denotes.
 - **Lasair "SN" objects that Babamul routes to `stellar`:** three quarters of Lasair's SN/NT objects. Sherlock's host-context class was accepted as Lasair's SN-like signal for now and marked for review. This disagreement is the first thing that review should look at.
