@@ -72,7 +72,10 @@ and publishes the images (see `docs/guides/releasing.md`).
   catches up afterwards. Start so the rehearsed duration ends well before
   16:00 UTC (a dump missed at 17:00 can still start an hour late), and not
   on a Sunday near the 19:00 UTC restore test. The web pod keeps running
-  and shows errors until the migrations finish.
+  and shows errors until the migrations finish. The hold suspends the
+  17:00 UTC dump and releasing it resumes it, so what matters is that the
+  migrations finish before 17:00 once step 4 releases the hold; see
+  `docs/solutions/integration-issues/hold-writers-switch-over-window-on-dev.md`.
   1. Merge the gitops change that adds the `releaseLightCurves` CronJob,
      disabled, so it exists and is suspended with the other jobs.
   2. Set `holdWriters: true` in `apps/seldon-service/values-dev.yaml`. Wait
@@ -87,8 +90,9 @@ and publishes the images (see `docs/guides/releasing.md`).
      then `kubectl -n seldon-service wait --for=condition=complete job/db-dump-manual-<YYYYMMDDHHMM> --timeout=2h`.
      Its log ends with `dump complete: {"timestamp":"<TS>",...}`. Copy
      `<TS>.dump` and `<TS>.manifest.json` from `daily/` to `retained/` with
-     rclone as in the gitops `docs/cutover-from-workstation.md` step 4;
-     `daily/` is pruned after 7 days.
+     rclone as in the gitops `docs/cutover-from-workstation.md` step 4, or
+     with an in-cluster Job that keeps the secrets in the cluster (same
+     learning); `daily/` is pruned after 7 days.
   4. Set `image.tag` to this release and `holdWriters: false` in one
      change. The consumer applies the migrations, logs
      `Converted point sets for deliveries ...`, and starts consuming;
