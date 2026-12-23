@@ -1,8 +1,8 @@
 name: Build and publish images
 
-# Builds the service image and the reference forecaster image and publishes
-# both to the GitLab Container Registry on semver release tags. The images are
-# deployed by the ncsa-caps-rse/seldon-k8s-gitops Helm chart, which pins a
+# Builds the service image and the two forecaster images (reference and
+# modular) and publishes them to the GitLab Container Registry on semver
+# release tags. The images are deployed by the ncsa-caps-rse/seldon-k8s-gitops Helm chart, which pins a
 # released version in its values overlay.
 #
 # Why GitLab and not GHCR: the scimma GitHub org denies the Actions GITHUB_TOKEN
@@ -44,6 +44,11 @@ jobs:
             target: service
           - image: forecaster-reference
             target: worker
+          - image: forecaster-modular
+            target: worker
+            build-args: |
+              MODEL_PACKAGE=seldon-modular-model
+              SELDON_CORE_REF=v1.3.0
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -77,13 +82,15 @@ jobs:
           file: app/Dockerfile
           target: ${{ matrix.target }}
           build-contexts: packages=packages
+          # Empty where the Dockerfile's defaults apply.
+          build-args: ${{ matrix.build-args }}
           # Only the worker target mounts this secret; the service target
           # never reads it. BuildKit keeps it out of layers and logs.
           secrets: |
             gh_token=${{ secrets.SELDON_CORE_READ_TOKEN }}
           platforms: linux/amd64
-          # The forecaster image carries the SkAI team's private seldon_core code
-          # and the trained checkpoint. It is built on every run but pushed only
+          # The forecaster images carry the SkAI team's private seldon_core code
+          # and trained checkpoints. They are built on every run but pushed only
           # once the maintainer sets the repository variable
           # PUBLISH_FORECASTER_IMAGE to "true", after that team agrees to
           # publish it.

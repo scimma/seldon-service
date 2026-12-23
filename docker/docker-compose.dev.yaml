@@ -86,23 +86,27 @@ services:
     volumes:
       - ../app:/app
 
-  # A second version beside the first: give it its own service, image, and
+  # A second model beside the reference, with its own service, image, and
   # package. Both forecasters read the same owed detections and store
-  # outcomes under their own deployment. Enable its heads with
-  # `python manage.py model_heads enable <package> <head>` once it has
-  # registered.
-  #
-  # forecaster-seldon-next:
-  #   extends:
-  #     service: forecaster-seldon-reference
-  #   image: seldon-forecaster-next:latest
-  #   build:
-  #     args:
-  #       MODEL_PACKAGE: seldon-next-model
-  #   deploy:
-  #     replicas: ${SELDON_FORECASTER_NEXT_REPLICAS:-1}
-  #   environment:
-  #     - "SELDON_WORKER_PACKAGE=seldon-next"
+  # outcomes under their own deployment. Opt-in: add
+  # `--profile forecaster_modular` to a compose command. Enable its heads with
+  # `python manage.py model_heads enable seldon-modular-model <head>` once it
+  # has registered.
+  forecaster-seldon-modular:
+    extends:
+      service: forecaster-seldon-reference
+    image: seldon-forecaster-modular:latest
+    # Replaces the inherited slim_dev profile, which would start it by default.
+    profiles: !override
+      - "forecaster_modular"
+    build:
+      args:
+        MODEL_PACKAGE: seldon-modular-model
+        SELDON_CORE_REF: v1.3.0
+    deploy:
+      replicas: ${SELDON_FORECASTER_MODULAR_REPLICAS:-1}
+    environment:
+      - "SELDON_WORKER_PACKAGE=seldon-modular"
 
   # Postgres for forecasts and intake records. Its port is not published:
   # only services on the internal network reach it.
