@@ -4,7 +4,8 @@ The stored comparison is derived data and its rules version changes with
 this release, so the refresh would clear and rebuild it anyway. Clearing it
 here first lets the new required columns go in without defaults; the
 comparison reads as still being built until the consumer's refresh has
-recomputed every object.
+recomputed every object. Going back clears it again first, because two
+deployments' counts would break the previous release's unique key.
 """
 
 import django.db.models.deletion
@@ -12,7 +13,7 @@ from django.db import migrations, models
 
 
 def clear_comparison(apps, schema_editor) -> None:
-    """Delete every stored comparison row, count, fingerprint and state.
+    """Delete every stored comparison row, count, pair, fingerprint and state.
 
     Args:
         apps: The historical app registry.
@@ -23,8 +24,13 @@ def clear_comparison(apps, schema_editor) -> None:
         "ComparisonCount",
         "ComparisonFingerprint",
         "ComparisonState",
+        "ComparisonPair",
     ):
-        apps.get_model("seldon", name).objects.all().delete()
+        try:
+            model = apps.get_model("seldon", name)
+        except LookupError:
+            continue
+        model.objects.all().delete()
 
 
 class Migration(migrations.Migration):
@@ -124,4 +130,5 @@ class Migration(migrations.Migration):
                 ],
             },
         ),
+        migrations.RunPython(migrations.RunPython.noop, clear_comparison),
     ]
