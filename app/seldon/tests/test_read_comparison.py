@@ -110,6 +110,7 @@ def forecast_same_detection(
     deployment: ModelDeployment,
     flux: float,
     flux_err: float,
+    band: str = "g",
 ) -> None:
     """Store another deployment's flat forecast of an existing detection.
 
@@ -118,6 +119,7 @@ def forecast_same_detection(
         deployment: The deployment that made this forecast.
         flux: The forecast flux, nJy, from MJD 61000 to 61010.
         flux_err: Its uncertainty, nJy.
+        band: The LSST band the grid is in.
     """
     detection = Detection.objects.get(dia_source_id=dia_source_id)
     claim = make_outcome(
@@ -128,7 +130,7 @@ def forecast_same_detection(
         at("2026-11-12 00:00:00"),
         payload={
             "times": [61000.0, 61010.0],
-            "bands": [["lsst", "g"], ["lsst", "g"]],
+            "bands": [["lsst", band], ["lsst", band]],
             "flux": [flux, flux],
             "flux_err": [flux_err, flux_err],
             "zero_point": 31.4,
@@ -600,6 +602,50 @@ class PerModelComparisonTests(TestCase):
 
         self.assertEqual(later["head_to_head"]["bands"], [])
         self.assertEqual([m["shared"] for m in later["models"]], [0, 0])
+
+    def test_night_range_selects_the_pairs_it_covers(self) -> None:
+        """A second shared detection on the night of 22 November (object 23:
+        older 100 nJy, newer 90 nJy, measured 101 nJy) is won by the older
+        model by 10 nJy; a range holding only that night counts it alone."""
+        make_forecast(
+            23, 231, self.older, 61002.0, [61002.0, 61010.0], [100.0] * 2, [10.0] * 2
+        )
+        forecast_same_detection(231, self.newer, 90.0, 10.0)
+        observe(23, 61003.0, 101.0)
+
+        result = comparison(date(2025, 11, 22), date(2025, 11, 22))
+
+        (band,) = result["head_to_head"]["bands"]
+        self.assertEqual(
+            (band["shared"], band["newer_closer"], band["older_closer"]), (1, 0, 1)
+        )
+        self.assertAlmostEqual(band["median_difference"], 10.0)
+
+    def test_median_difference_is_interpolated_between_the_middle_pairs(
+        self,
+    ) -> None:
+        """In band r (object 24: older 100 nJy, newer 110 nJy) measurements
+        of 120, 108, 104 and 95 nJy give differences of -10, -6, +2 and +10
+        nJy, so the median is -2: neither an observed difference, the
+        smallest one, nor the mean (-1)."""
+        make_forecast(
+            24,
+            241,
+            self.older,
+            61000.0,
+            [61000.0, 61010.0],
+            [100.0] * 2,
+            [10.0] * 2,
+            band="r",
+        )
+        forecast_same_detection(241, self.newer, 110.0, 10.0, band="r")
+        for day, flux in enumerate([120.0, 108.0, 104.0, 95.0], start=1):
+            observe(24, 61000.0 + day, flux, band="r")
+
+        bands = {b["band"]: b for b in comparison()["head_to_head"]["bands"]}
+
+        self.assertEqual(bands["r"]["shared"], 4)
+        self.assertAlmostEqual(bands["r"]["median_difference"], -2.0)
 
     def test_rows_belong_to_the_compared_deployments_only(self) -> None:
         """A retired release's forecasts are not compared at all."""

@@ -319,6 +319,36 @@ class ComparedDeploymentTests(TestCase):
         )
         self.assertFalse(ComparisonState.objects.get().complete)
 
+    def test_recomputing_an_object_replaces_its_pairs(self) -> None:
+        """A later measurement makes the object recompute: its pairs are
+        replaced, not added to. A newer forecast from the older deployment
+        alone then takes over that later measurement, which leaves the
+        shared set with its pair and its shared counts."""
+        refresh_all(NOW)
+        observe(1, 61004.0, 100.0)
+
+        refresh_all(NOW)
+        self.assertEqual(ComparisonPair.objects.count(), 2)
+
+        make_forecast(
+            1, 12, self.older, 61003.5, [61003.5, 61010.0], [100.0] * 2, [4.0] * 2
+        )
+        refresh_all(NOW)
+
+        self.assertEqual(ComparisonPair.objects.count(), 1)
+        self.assertEqual(
+            sorted(
+                ComparisonCount.objects.values_list("deployment_id", "shared", "count")
+            ),
+            [
+                (self.older.pk, False, 1),
+                (self.older.pk, True, 1),
+                (self.newer.pk, False, 1),
+                (self.newer.pk, True, 1),
+            ],
+        )
+        self.assertEqual(counted(), ComparisonRow.objects.count())
+
     def test_with_three_live_the_two_latest_are_compared(self) -> None:
         """A third live flux deployment pushes out the earliest, with a
         warning."""
