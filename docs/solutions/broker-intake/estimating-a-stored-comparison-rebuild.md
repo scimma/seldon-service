@@ -9,6 +9,7 @@ severity: low
 applies_when:
   - "Watching the first build of the stored forecast comparison after a deploy"
   - "Watching a rebuild after a comparison rules version change"
+  - "Watching a rebuild after a flux deployment registers or retires (the compared deployments changed)"
   - "Deciding whether a slow-looking comparison build needs intervention"
 tags: [comparison, refresh, rebuild, consumer, dev, estimate, payload, deploy]
 ---
@@ -48,7 +49,7 @@ This read-only snippet counts the pending objects and forecasts. Run it in the w
 from seldon.comparison import refresh
 from seldon.models import ComparisonFingerprint
 
-current = refresh._current_fingerprints()
+current = refresh._current_fingerprints(refresh.compared_deployments())
 stored = dict(
     (row[0], tuple(row[1:]))
     for row in ComparisonFingerprint.objects.values_list(

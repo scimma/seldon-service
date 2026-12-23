@@ -4,8 +4,9 @@ The comparison is computed ahead of time by ``seldon.comparison.refresh``;
 this module only reads it. A request reads one page of rows, in order of
 absolute residual, sums the per-night counts for each compared model's
 totals and histograms, and aggregates the shared-measurement pairs in the
-database for the head-to-head figures, so its cost does not depend on how
-many forecasts are stored.
+database for the head-to-head figures, so its Python work and the rows it
+loads do not grow with how many forecasts are stored; the database's
+aggregation of the pairs grows with how many fall in the night range.
 The rules the comparison follows are stated in ``seldon.comparison.compute``.
 """
 

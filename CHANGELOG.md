@@ -36,6 +36,22 @@ and publishes the images (see `docs/guides/releasing.md`).
   being built until the consumer catches up; registering or retiring a
   flux deployment also rebuilds it.
 
+### Migration
+
+- No hold-writers window is needed: migration 0017 changes only the
+  derived comparison tables. Roll out well clear of the 17:00 UTC database
+  dump, which holds locks that make the migration wait while the old
+  consumer is already stopped.
+- Expect two rebuilds: one after 0017, and a restart once the
+  seldon-modular-model forecaster first registers. Each takes about
+  (flux forecasts / 1,000) x 2 minutes. Wait until the comparison no longer
+  reads as being built before enabling the new model's heads.
+- Rolling back is not a tag revert, because the previous release cannot
+  write the new comparison state. From this release's image run
+  `python manage.py migrate seldon 0016`, which clears the derived
+  comparison first, then revert the image tag; the previous release
+  rebuilds the comparison under its own rules.
+
 ### Fixed
 
 - `summarize_nights` and `release_light_curves` skip a run that starts

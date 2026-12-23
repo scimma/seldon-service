@@ -441,6 +441,12 @@ now); enabling later does not backfill the gap. Only a head's first revision
 can be backdated: the command refuses a `--from` earlier than the head's
 latest revision, because that revision would never take effect.
 
+Enable heads only once the comparison page no longer reads as being
+built: a new flux release joins the comparison when it registers, which
+rebuilds the stored comparison, and a backlog enabled mid-rebuild keeps it
+building for the whole drain. A registered flux release stays compared
+until it is retired, so retire one you stopped trying.
+
 A backdated first revision makes the new release work through the
 detections that became owed since `--from`, oldest first, before tonight's;
 detections whose light curves were already released are skipped. Size the
