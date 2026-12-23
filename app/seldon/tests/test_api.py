@@ -32,7 +32,11 @@ from seldon.tests.test_alert_report import (
     make_detection,
     make_outcome,
 )
-from seldon.tests.test_read_comparison import make_forecast, observe
+from seldon.tests.test_read_comparison import (
+    forecast_same_detection,
+    make_forecast,
+    observe,
+)
 from seldon.tests.test_read_objects import FLUX_PAYLOAD
 
 #: A real-sized ``diaObjectId``, above what a JavaScript number holds exactly.
@@ -501,9 +505,11 @@ class ComparisonEndpointTests(TestCase):
         (row,) = body["rows"]
         self.assertEqual(row["dia_object_id"], "9009")
         self.assertAlmostEqual(row["residual"], 3.0)
-        (histogram,) = body["histograms"]
+        (model,) = body["models"]
+        (histogram,) = model["histograms"]
         self.assertEqual(histogram["band"], "g")
         self.assertEqual(histogram["count"], 2)
+        self.assertIsNone(body["head_to_head"])
 
     def test_default_comparison_covers_the_last_thirty_nights(self) -> None:
         """At 08:00 UTC on 16 November the comparison runs from 17 October."""
@@ -543,6 +549,41 @@ class ComparisonEndpointTests(TestCase):
         self.assertEqual(body["total"], 2)
 
 
+class ComparisonTwoModelEndpointTests(TestCase):
+    """``comparison`` with two compared deployments."""
+
+    def test_response_carries_each_model_and_the_head_to_head_figures(
+        self,
+    ) -> None:
+        """An older deployment forecasts 100 nJy and a newer one 104 nJy for
+        the same detection; a 110 nJy measurement makes the newer one closer
+        by 4 nJy, and both models report one shared measurement."""
+        older = make_deployment("1.0.0")
+        newer = make_deployment("1.1.0", name="seldon-modular-model")
+        make_forecast(
+            9020, 920, older, 61000.0, [61000.0, 61010.0], [100.0] * 2, [10.0] * 2
+        )
+        forecast_same_detection(920, newer, 104.0, 10.0)
+        observe(9020, 61001.0, 110.0)
+        refresh_all(datetime(2026, 11, 16, 7, 55, tzinfo=UTC))
+
+        body = get(
+            self.client, "comparison", from_night="2025-11-15", to_night="2025-11-25"
+        ).json()
+
+        self.assertEqual(
+            [(m["deployment"], m["shared"]) for m in body["models"]],
+            [(f"{REFERENCE} 1.0.0", 1), ("seldon-modular-model 1.1.0", 1)],
+        )
+        head = body["head_to_head"]
+        self.assertEqual(head["newer"]["deployment"], "seldon-modular-model 1.1.0")
+        (band,) = head["bands"]
+        self.assertEqual(
+            (band["band"], band["shared"], band["newer_closer"]), ("g", 1, 1)
+        )
+        self.assertAlmostEqual(band["median_difference"], -4.0)
+
+
 class ComparisonBuildingTests(TestCase):
     """``comparison`` before the stored comparison is first built."""
 
@@ -566,7 +607,8 @@ class ComparisonBuildingTests(TestCase):
 
         self.assertTrue(body["building"])
         self.assertIsNone(body["updated_at"])
-        self.assertEqual((body["rows"], body["total"], body["histograms"]), ([], 0, []))
+        self.assertEqual((body["rows"], body["total"], body["models"]), ([], 0, []))
+        self.assertIsNone(body["head_to_head"])
 
 
 class GuardTests(ApiTestCase):

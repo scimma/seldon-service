@@ -70,6 +70,9 @@ The contract's closed list of survey names and each survey's band spellings. Pac
 ### Model deployment
 One model package release that the service runs, identified by package name, version, contract version and artifact digest. Several deployments can run at once on the same live alerts; each owes every owed detection at most one outcome per enabled head: a product, a refusal, or a service-side failure.
 
+### Shared set
+The later measurements for which the comparison chooses, for each of two compared **Model deployment** flux heads, a forecast made from the same detection. Models are scored against each other only on it, so a difference in their figures reflects the models rather than which detections each covered; "closer" on a shared measurement means the smaller absolute flux error, not the smaller residual.
+
 ## Operations
 
 ### Hold-writers window

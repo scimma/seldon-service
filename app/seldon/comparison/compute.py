@@ -14,6 +14,14 @@ converted to nJy through the zero point they state, the unit measurements
 are stored in. The residual is (observed minus forecast) divided by the
 forecast uncertainty, so a measurement brighter than forecast is positive.
 
+Two flux deployments are compared with each other on the shared set: the
+measurements for which each one's chosen forecast was made from the same
+detection. A measurement only one of them forecast, or whose two chosen
+forecasts come from different detections, is outside the shared set. Each
+shared measurement gives one pair holding both forecasts' absolute errors
+(the distance from the measured flux, in nJy), so the closer forecast is the
+one with the smaller absolute error, not the smaller residual.
+
 A comparison row belongs to the night its forecast's detection was
 observed. Forecasts are chosen from their metadata first and their
 payloads decoded one at a time, only for forecasts some measurement is
@@ -21,10 +29,11 @@ compared with, so an object with many forecasts never holds more than one
 decoded payload.
 """
 
+import dataclasses
 import math
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Protocol
@@ -36,7 +45,7 @@ from seldon.read import mjd_to_utc, to_light_curve_unit
 
 #: The version of the rules above. Change it whenever they change, so the
 #: stored comparison is rebuilt under the new rules.
-RULES_VERSION = 1
+RULES_VERSION = 2
 
 #: The histogram's bin width and range, in units of the forecast uncertainty.
 BIN_WIDTH = 0.5
@@ -96,6 +105,9 @@ class ComparedRow:
         forecast_flux_err: The forecast uncertainty there, nJy.
         residual: Observed minus forecast, over the forecast uncertainty.
         bin: The residual's histogram bin.
+        abs_error: How far the forecast flux is from the measured flux, nJy.
+        shared: Whether the measurement is in the shared set of the two
+            compared deployments.
     """
 
     band: str
@@ -110,6 +122,29 @@ class ComparedRow:
     forecast_flux_err: float
     residual: float
     bin: int
+    abs_error: float
+    shared: bool = False
+
+
+@dataclass(frozen=True)
+class ComparedPair:
+    """One shared measurement, as both compared deployments forecast it.
+
+    Attributes:
+        band: The measurement's band.
+        forecast_night: The night the shared forecast detection was observed.
+        older_deployment_id: The earlier-registered compared deployment.
+        newer_deployment_id: The later-registered compared deployment.
+        older_abs_error: The older deployment's absolute error, nJy.
+        newer_abs_error: The newer deployment's absolute error, nJy.
+    """
+
+    band: str
+    forecast_night: date
+    older_deployment_id: int
+    newer_deployment_id: int
+    older_abs_error: float
+    newer_abs_error: float
 
 
 def packet_end(light_curve: dict[str, Any] | None, observed_mjd: float) -> float:
@@ -278,7 +313,56 @@ def compare_object(
                     forecast_flux_err=flux_err,
                     residual=residual,
                     bin=residual_bin(residual),
+                    abs_error=abs(point.flux - flux),
                 )
             )
         del forecast_grids
     return rows
+
+
+def pair_rows(
+    rows: Iterable[ComparedRow], compared: Sequence[int]
+) -> tuple[list[ComparedRow], list[ComparedPair]]:
+    """Mark the shared measurements of two compared deployments and pair them.
+
+    Args:
+        rows: One object's compared rows.
+        compared: The compared deployments' ids, earlier-registered first.
+            With fewer than two, nothing is shared.
+
+    Returns:
+        The rows, each marked shared or not, and one pair per shared
+        measurement.
+    """
+    rows = list(rows)
+    if len(compared) != 2:
+        return rows, []
+    older, newer = compared
+    by_measurement: dict[tuple[str, float], dict[int, list[int]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    for index, row in enumerate(rows):
+        by_measurement[(row.band, row.observed_mjd)][row.deployment_id].append(index)
+    shared: set[int] = set()
+    pairs = []
+    for found in by_measurement.values():
+        older_rows, newer_rows = found.get(older, []), found.get(newer, [])
+        if len(older_rows) != 1 or len(newer_rows) != 1:
+            continue
+        older_row, newer_row = rows[older_rows[0]], rows[newer_rows[0]]
+        if older_row.forecast_dia_source_id != newer_row.forecast_dia_source_id:
+            continue
+        shared.update((older_rows[0], newer_rows[0]))
+        pairs.append(
+            ComparedPair(
+                band=older_row.band,
+                forecast_night=older_row.forecast_night,
+                older_deployment_id=older,
+                newer_deployment_id=newer,
+                older_abs_error=older_row.abs_error,
+                newer_abs_error=newer_row.abs_error,
+            )
+        )
+    for index in shared:
+        rows[index] = dataclasses.replace(rows[index], shared=True)
+    return rows, pairs

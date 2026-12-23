@@ -10,7 +10,7 @@ ACTION=$2
 COMPOSE_ARGS_UP="--build --remove-orphans"
 COMPOSE_ARGS_DOWN="--remove-orphans"
 COMPOSE_ARGS_LOGS="--follow"
-COMPOSE_LOG_LIST="app consumer forecaster-seldon-reference"
+COMPOSE_LOG_LIST="app consumer forecaster-seldon-reference forecaster-seldon-modular"
 COMPOSE_FILE=""
 
 case "$PROFILE" in
@@ -37,15 +37,19 @@ fi
 APP_VERSION="${APP_VERSION:-$(git describe --tags --always 2>/dev/null || echo local)}"
 export APP_VERSION
 
+# The forecaster build reads seldon_core from a private repository through a
+# BuildKit secret. Take the token from the gh CLI only when the caller has not
+# set one, and never print it (call this before `set -x`).
+export_build_token() {
+  if [[ -z "${GH_BUILD_TOKEN}" ]]; then
+    GH_BUILD_TOKEN="$(gh auth token)"
+  fi
+  export GH_BUILD_TOKEN
+}
+
 case "$ACTION" in
   "up")
-    # The forecaster build reads seldon_core from a private repository through
-    # a BuildKit secret. Take the token from the gh CLI only when the caller has not set
-    # one, and never print it (this runs before `set -x`).
-    if [[ -z "${GH_BUILD_TOKEN}" ]]; then
-      GH_BUILD_TOKEN="$(gh auth token)"
-    fi
-    export GH_BUILD_TOKEN
+    export_build_token
     set -x
     docker compose \
         ${COMPOSE_FILES} ${ENV_FILES} --profile ${PROFILE} \
@@ -63,9 +67,12 @@ case "$ACTION" in
     set +x
     ;;
   "down")
+    # The opt-in forecaster's profile is named too, so that one is also removed
+    # when it was started.
     set -x
     docker compose \
         ${COMPOSE_FILES} ${ENV_FILES} --profile ${PROFILE} \
+        --profile forecaster_modular \
         down \
         ${COMPOSE_ARGS_DOWN}
     set +x
@@ -82,17 +89,27 @@ case "$ACTION" in
     set +x
     ;;
   "worker-test")
-    # Runs the model-package tests inside the running reference forecaster
-    # (start it with `up`): the forecast worker tests and the image checks,
-    # then the package's own tests against its installed wheel, then the
-    # conformance kit on the package this forecaster loads.
+    # Builds one forecaster's image (reference by default, or modular) and runs
+    # its model-package tests in a one-off container, so only the database has
+    # to start: the forecast worker tests and the image checks, then the
+    # package's own tests against its installed wheel, then the conformance kit
+    # on the package this forecaster loads.
+    FORECASTER="${3:-reference}"
+    case "$FORECASTER" in
+      reference|modular) ;;
+      *)
+        echo "ERROR: Unknown forecaster '${FORECASTER}' (reference or modular)"
+        exit 1
+        ;;
+    esac
+    export_build_token
     set -x
     docker compose \
         ${COMPOSE_FILES} ${ENV_FILES} --profile ${PROFILE} \
-        exec forecaster-seldon-reference bash -c ' \
+        run --rm --build "forecaster-seldon-${FORECASTER}" bash -c ' \
           python manage.py test seldon.tests --pattern "test_forecast_worker*.py" -v 2 && \
           python manage.py test seldon.tests.test_packaging -v 2 && \
-          python -m unittest discover -s /opt/seldon/model/tests -v && \
+          (cd /opt/seldon/model && python -m pytest /opt/seldon/model/tests -v) && \
           python -m seldon_model_contract.conformance "${SELDON_WORKER_PACKAGE}"'
     set +x
     ;;

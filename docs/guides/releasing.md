@@ -1,13 +1,14 @@
 # Releasing seldon-service
 
 A release is a `v*.*.*` tag on `main`. The tag runs
-`.github/workflows/build-image.yml`, which builds two images and pushes them,
+`.github/workflows/build-image.yml`, which builds three images and pushes them,
 public, to the GitLab registry of `ncsa-caps-rse/seldon-k8s-gitops`:
 
 | Image | Dockerfile target | Runs |
 |---|---|---|
 | `registry.gitlab.com/ncsa-caps-rse/seldon-k8s-gitops/service` | `service` | web pages and API, consumer, metrics sidecar |
 | `registry.gitlab.com/ncsa-caps-rse/seldon-k8s-gitops/forecaster-reference` | `worker` | the reference model's forecaster |
+| `registry.gitlab.com/ncsa-caps-rse/seldon-k8s-gitops/forecaster-modular` | `worker` (with `MODEL_PACKAGE=seldon-modular-model`, `SELDON_CORE_REF=v1.3.0`) | the seldon-modular-model forecaster |
 
 Each gets the tags `<major>.<minor>.<patch>`, `<major>.<minor>`, and
 `sha-<short sha>`. Deploying a release is a separate, reviewed change to the
@@ -60,10 +61,10 @@ them needs admin rights on the repository.
 The gitops project must be public: the GitLab registry inherits the project's
 visibility, and the cluster pulls anonymously.
 
-## Publishing the forecaster image
+## Publishing the forecaster images
 
-The forecaster image contains `seldon_core`, which the SkAI team keeps in a
-private repository, and the trained checkpoint. The workflow always builds it,
+Each forecaster image contains `seldon_core`, which the SkAI team keeps in a
+private repository, and a trained checkpoint. The workflow always builds it,
 but pushes it only when the repository variable `PUBLISH_FORECASTER_IMAGE` is
 `true`. Until then every run publishes the service image alone. Set the
 variable only after the SkAI team has agreed to a public forecaster image:
@@ -102,7 +103,7 @@ $ docker pull registry.gitlab.com/ncsa-caps-rse/seldon-k8s-gitops/service:sha-<s
    ```
 
 3. Watch the workflow: `gh run list --repo scimma/seldon-service --workflow
-   build-image.yml --limit 1`. Both matrix jobs must finish green.
+   build-image.yml --limit 1`. All three matrix jobs must finish green.
 4. Pull each image by its new tag, as above, to confirm it is public.
 
 A release that changes a model package's version needs its heads enabled

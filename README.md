@@ -86,7 +86,7 @@ The development profile builds and starts the stack in one step:
 $ run/seldonctl slim_dev up           # build and start; reads the token from `gh auth token`
 $ run/seldonctl slim_dev logs         # follow the app, consumer, and forecaster logs
 $ run/seldonctl slim_dev test         # run the service test suite in the running app container
-$ run/seldonctl slim_dev worker-test  # run the model-package tests in the running forecaster
+$ run/seldonctl slim_dev worker-test  # model-package tests, one-off container (add modular for that forecaster)
 $ run/seldonctl slim_dev down         # stop
 ```
 

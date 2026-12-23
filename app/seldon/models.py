@@ -814,6 +814,9 @@ class ComparisonRow(models.Model):
         abs_residual: The residual's absolute value, for ordering.
         bin: The residual's histogram bin; ``-1`` below the plotted range and
             the bin count above it.
+        abs_error: How far the forecast flux is from the measured flux, nJy.
+        shared: Whether the measurement is in the shared set of the two
+            compared deployments.
     """
 
     dia_object_id = models.BigIntegerField()
@@ -830,6 +833,8 @@ class ComparisonRow(models.Model):
     residual = models.FloatField()
     abs_residual = models.FloatField()
     bin = models.IntegerField()
+    abs_error = models.FloatField()
+    shared = models.BooleanField()
 
     class Meta:
         indexes = [
@@ -844,7 +849,7 @@ class ComparisonRow(models.Model):
 
 
 class ComparisonCount(models.Model):
-    """How many stored comparison rows fall in one night, band and bin.
+    """How many stored comparison rows fall in one night, deployment, band, bin.
 
     Kept in step with :class:`ComparisonRow` by the comparison refresh, so a
     request totals and draws histograms from at most a few hundred counts
@@ -852,22 +857,62 @@ class ComparisonCount(models.Model):
 
     Attributes:
         forecast_night: The forecast detection's night.
+        deployment: The deployment whose forecasts the rows compare.
         band: The measurement's band.
         bin: The histogram bin, as on :class:`ComparisonRow`.
+        shared: Whether the rows are in the shared set.
         count: How many rows.
     """
 
     forecast_night = models.DateField()
+    deployment = models.ForeignKey(ModelDeployment, on_delete=models.PROTECT)
     band = models.CharField(max_length=8)
     bin = models.IntegerField()
+    shared = models.BooleanField()
     count = models.IntegerField()
 
     class Meta:
         constraints = [
             models.UniqueConstraint(
-                fields=["forecast_night", "band", "bin"],
-                name="unique_comparison_count_per_night_band_bin",
+                fields=["forecast_night", "deployment", "band", "bin", "shared"],
+                name="unique_comparison_count_per_key",
             )
+        ]
+
+
+class ComparisonPair(models.Model):
+    """One shared measurement, as both compared deployments forecast it.
+
+    Derived data, rebuilt with the object's :class:`ComparisonRow` rows.
+
+    Attributes:
+        dia_object_id: The object's ``diaObjectId``.
+        forecast_night: The night the shared forecast detection was observed.
+        band: The measurement's band.
+        older_deployment: The earlier-registered compared deployment.
+        newer_deployment: The later-registered compared deployment.
+        older_abs_error: The older deployment's absolute error, nJy.
+        newer_abs_error: The newer deployment's absolute error, nJy.
+    """
+
+    dia_object_id = models.BigIntegerField()
+    forecast_night = models.DateField()
+    band = models.CharField(max_length=8)
+    older_deployment = models.ForeignKey(
+        ModelDeployment, on_delete=models.PROTECT, related_name="+"
+    )
+    newer_deployment = models.ForeignKey(
+        ModelDeployment, on_delete=models.PROTECT, related_name="+"
+    )
+    older_abs_error = models.FloatField()
+    newer_abs_error = models.FloatField()
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["dia_object_id"], name="seldon_comparison_pair_obj"),
+            models.Index(
+                fields=["forecast_night", "band"], name="seldon_comparison_pair_night"
+            ),
         ]
 
 
@@ -900,11 +945,13 @@ class ComparisonState(models.Model):
 
     Attributes:
         rules_version: The comparison rules the stored rows follow.
+        compared: The compared deployments' ids, earlier-registered first.
         complete: Whether every object has been computed under those rules.
         updated_at: When a refresh last ended with nothing left to compute.
     """
 
     rules_version = models.IntegerField()
+    compared = models.JSONField(default=list)
     complete = models.BooleanField(default=False)
     updated_at = models.DateTimeField(null=True, blank=True)
 

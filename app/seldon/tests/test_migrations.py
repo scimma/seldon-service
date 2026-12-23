@@ -740,3 +740,101 @@ class ConvertDeliveryPointsTests(TransactionTestCase):
                     "UPDATE seldon_delivery SET point_ids = NULL WHERE id = %s",
                     [self.own_delivery.pk],
                 )
+
+
+class ComparisonPerDeploymentTests(TransactionTestCase):
+    """The stored comparison's split by deployment, forward and back.
+
+    The comparison is derived data, so the migration clears it in both
+    directions; the refresh rebuilds it under whichever code then runs.
+    """
+
+    BEFORE = [("seldon", "0016_drop_delivery_points")]
+    AFTER = [("seldon", "0017_comparison_per_deployment")]
+
+    def tearDown(self) -> None:
+        """Return the test database to the latest schema."""
+        executor = MigrationExecutor(connection)
+        executor.loader.build_graph()
+        executor.migrate(executor.loader.graph.leaf_nodes())
+
+    def _deployment(self, apps: Apps, version: str) -> Any:
+        """Register a deployment under a historical schema.
+
+        Args:
+            apps: The historical app registry.
+            version: Its package version.
+
+        Returns:
+            The deployment.
+        """
+        return apps.get_model("seldon", "ModelDeployment").objects.create(
+            package_name="seldon-reference-model",
+            package_version=version,
+            contract_version="1.1",
+            artifact_digest=f"sha256:{version}",
+            declaration={},
+        )
+
+    def test_forward_clears_a_comparison_built_under_the_old_rules(self) -> None:
+        """A comparison stored by the previous release (one row, its count
+        and a complete state) is cleared, so the required columns go in and
+        the refresh rebuilds it."""
+        executor = MigrationExecutor(connection)
+        executor.migrate(self.BEFORE)
+        apps = executor.loader.project_state(self.BEFORE).apps
+        deployment = self._deployment(apps, "2.1.0")
+        night = datetime(2026, 12, 1, tzinfo=UTC).date()
+        apps.get_model("seldon", "ComparisonRow").objects.create(
+            dia_object_id=1,
+            band="g",
+            observed_mjd=61000.0,
+            observed_flux=1.0,
+            observed_flux_err=1.0,
+            deployment=deployment,
+            head="flux_forecast",
+            forecast_dia_source_id=11,
+            forecast_night=night,
+            forecast_flux=1.0,
+            forecast_flux_err=1.0,
+            residual=0.0,
+            abs_residual=0.0,
+            bin=10,
+        )
+        apps.get_model("seldon", "ComparisonCount").objects.create(
+            forecast_night=night, band="g", bin=10, count=1
+        )
+        apps.get_model("seldon", "ComparisonState").objects.create(
+            rules_version=1, complete=True
+        )
+
+        executor = MigrationExecutor(connection)
+        executor.migrate(self.AFTER)
+        apps = executor.loader.project_state(self.AFTER).apps
+
+        for name in ("ComparisonRow", "ComparisonCount", "ComparisonState"):
+            self.assertEqual(apps.get_model("seldon", name).objects.count(), 0)
+
+    def test_backward_clears_two_models_counts(self) -> None:
+        """Two deployments' counts for the same night, band and bin would
+        break the previous release's unique key, so going back clears them
+        first."""
+        executor = MigrationExecutor(connection)
+        executor.migrate(self.AFTER)
+        apps = executor.loader.project_state(self.AFTER).apps
+        night = datetime(2026, 12, 1, tzinfo=UTC).date()
+        for version in ("2.1.0", "2.2.0"):
+            apps.get_model("seldon", "ComparisonCount").objects.create(
+                forecast_night=night,
+                deployment=self._deployment(apps, version),
+                band="g",
+                bin=10,
+                shared=True,
+                count=1,
+            )
+
+        executor = MigrationExecutor(connection)
+        executor.migrate(self.BEFORE)
+        apps = executor.loader.project_state(self.BEFORE).apps
+
+        self.assertEqual(apps.get_model("seldon", "ComparisonCount").objects.count(), 0)

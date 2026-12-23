@@ -17,6 +17,7 @@ from seldon.comparison.compute import (
     BIN_COUNT,
     ForecastRef,
     compare_object,
+    pair_rows,
     residual_bin,
 )
 from seldon.domain.intake.light_curve import observed_key
@@ -183,6 +184,103 @@ class CompareObjectTests(SimpleTestCase):
 
         self.assertEqual(len(rows), 1)
         self.assertEqual(self.loaded, [39])
+
+
+class PairRowsTests(SimpleTestCase):
+    """Which compared measurements both models forecast from one detection."""
+
+    def setUp(self) -> None:
+        """Payloads for the forecasts each test builds."""
+        self.payloads: dict[int, dict[str, Any]] = {}
+
+    def rows(self, forecasts: list[ForecastRef], points: list[Point]) -> list:
+        """Compare an object's measurements with its forecasts.
+
+        Args:
+            forecasts: The forecasts, in stored order.
+            points: The measurements.
+
+        Returns:
+            The compared rows.
+        """
+        return compare_object(forecasts, points, self.payloads.__getitem__)
+
+    def test_same_detection_makes_a_shared_measurement_and_one_pair(self) -> None:
+        """Deployment 1 (older) is 4 nJy off with a 4 nJy uncertainty and
+        deployment 2 (newer) is 3 nJy off with a 1 nJy uncertainty, both from
+        detection 7: both rows are shared, the pair holds both absolute
+        errors, and each row keeps its own residual."""
+        older = flat(96.0, 61000, 61010)
+        older["flux_err"] = [4.0, 4.0]
+        newer = flat(97.0, 61000, 61010)
+        newer["flux_err"] = [1.0, 1.0]
+        self.payloads = {1: older, 2: newer}
+        forecasts = [
+            ForecastRef(1, 1, "flux_forecast", 7, 61000.0, 61000.0),
+            ForecastRef(2, 2, "flux_forecast", 7, 61000.0, 61000.0),
+        ]
+
+        rows, pairs = pair_rows(self.rows(forecasts, [Point(61001.0, 100.0)]), (1, 2))
+
+        self.assertEqual([row.shared for row in rows], [True, True])
+        self.assertEqual(
+            sorted((row.deployment_id, round(row.residual, 9)) for row in rows),
+            [(1, 1.0), (2, 3.0)],
+        )
+        (pair,) = pairs
+        self.assertEqual((pair.older_deployment_id, pair.newer_deployment_id), (1, 2))
+        self.assertAlmostEqual(pair.older_abs_error, 4.0)
+        self.assertAlmostEqual(pair.newer_abs_error, 3.0)
+        self.assertEqual(pair.band, "g")
+        self.assertEqual(pair.forecast_night, date(2025, 11, 20))
+
+    def test_forecasts_from_different_detections_are_not_shared(self) -> None:
+        """The newer model refused detection 8, so its latest forecast is
+        from detection 7 while the older model's is from 8: neither row is
+        shared and there is no pair."""
+        self.payloads = {
+            1: flat(100.0, 61000, 61010),
+            2: flat(100.0, 61000, 61010),
+            3: flat(100.0, 61002, 61010),
+        }
+        forecasts = [
+            ForecastRef(1, 1, "flux_forecast", 7, 61000.0, 61000.0),
+            ForecastRef(2, 2, "flux_forecast", 7, 61000.0, 61000.0),
+            ForecastRef(3, 1, "flux_forecast", 8, 61002.0, 61002.0),
+        ]
+
+        rows, pairs = pair_rows(self.rows(forecasts, [Point(61003.0, 100.0)]), (1, 2))
+
+        self.assertEqual([row.shared for row in rows], [False, False])
+        self.assertEqual(pairs, [])
+
+    def test_measurement_only_one_model_forecast_is_not_shared(self) -> None:
+        """Only the older model forecast the object."""
+        self.payloads = {1: flat(100.0, 61000, 61010)}
+        forecasts = [ForecastRef(1, 1, "flux_forecast", 7, 61000.0, 61000.0)]
+
+        rows, pairs = pair_rows(self.rows(forecasts, [Point(61001.0, 100.0)]), (1, 2))
+
+        self.assertEqual([row.shared for row in rows], [False])
+        self.assertEqual(pairs, [])
+
+    def test_one_compared_deployment_has_no_shared_rows(self) -> None:
+        """With a single compared deployment nothing is paired."""
+        self.payloads = {1: flat(100.0, 61000, 61010)}
+        forecasts = [ForecastRef(1, 1, "flux_forecast", 7, 61000.0, 61000.0)]
+
+        rows, pairs = pair_rows(self.rows(forecasts, [Point(61001.0, 100.0)]), (1,))
+
+        self.assertEqual([row.shared for row in rows], [False])
+        self.assertEqual(pairs, [])
+
+    def test_absolute_error_is_in_flux_units(self) -> None:
+        """A 100 nJy forecast against a 110 nJy measurement is 10 nJy off."""
+        self.payloads = {1: flat(100.0, 61000, 61010)}
+
+        (row,) = self.rows([ref(1, 61000.0)], [Point(61001.0, 110.0)])
+
+        self.assertAlmostEqual(row.abs_error, 10.0)
 
 
 class ResidualBinTests(SimpleTestCase):
