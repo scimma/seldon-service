@@ -410,7 +410,14 @@ above, with both versions drained and the same replay options, into another:
 It prints matched counts and every difference, and exits non-zero on any
 difference. Expect the previous version's outcomes to match and the new
 version's own outcomes to appear as differences, since the first run has none
-of them. An outcome reported as still due means that deployment was not
+of them, so the command always exits non-zero here: read its output (`--json`
+for an exact check) for differences in the previous version's outcomes, not
+its exit code. Run both replays on the workstation stack (the database plus
+one-off `run --rm` containers), and drain the previous version's replay
+before the new forecaster first starts against that database. To size a
+backdated enable (below), run both forecasters at the CPU limit they get in
+the cluster, with `SELDON_TORCH_THREADS` set to it, and note how many
+detections a minute the new version drains. An outcome reported as still due means that deployment was not
 drained. `--output-tolerance` compares numbers in product payloads within an
 absolute tolerance (default 0, exact); `--json` prints JSON. To see how the
 new version's outputs differ from the old for one object, read
@@ -433,15 +440,34 @@ head covers detections that become owed at or after its `--from` time (default
 now); enabling later does not backfill the gap. Only a head's first revision
 can be backdated: the command refuses a `--from` earlier than the head's
 latest revision, because that revision would never take effect.
+
+A backdated first revision makes the new release work through the
+detections that became owed since `--from`, oldest first, before tonight's;
+detections whose light curves were already released are skipped. Size the
+window from the drain rate the replay measured: take the largest whole
+number of days, at most 7, whose owed detections the new forecaster drains
+in about six hours, and give all its heads the same `--from`. While the
+backlog drains, every due outcome of the new release is older than the
+stalled-outcome alert's threshold, so silence that alert for the new
+package for the expected drain time and remove the silence once its backlog
+is gone. The new release's product latency for that night includes the
+backlog's days-old detections.
 `model_heads disable` and `model_heads retire` stop a head or a whole release.
 
 **Run it beside the previous version.** Each deployed version gets its own
-forecaster service. `docker/docker-compose.dev.yaml` carries a commented
-second forecaster (`forecaster-seldon-next`) to copy: give it its own image,
-its own `MODEL_PACKAGE`, and its own `SELDON_WORKER_PACKAGE`. Both forecasters
+forecaster service. `docker/docker-compose.dev.yaml` runs
+`forecaster-seldon-modular` beside the reference behind the
+`forecaster_modular` profile; a further model copies it with its own image,
+its own `MODEL_PACKAGE`, and its own `SELDON_WORKER_PACKAGE`.
+`run/seldonctl slim_dev worker-test modular` runs a forecaster's package
+tests and the conformance kit in a one-off container. Both forecasters
 read the same owed detections, each forecasts each detection at most once, and
 every stored output names the package version and contract version that
-produced it. `alert_report coverage`, `latency`, and `object` show each
+produced it. The comparison page scores two live flux deployments against
+each other on the measurements both forecast from the same detection: each
+model's residual histograms, and per band how often each was closer to the
+measured flux and the median difference in absolute error. With one live
+flux deployment it shows that one alone. `alert_report coverage`, `latency`, and `object` show each
 deployment and head separately, and `/healthz` shows each deployment's
 heartbeat age.
 

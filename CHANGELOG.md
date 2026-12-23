@@ -8,6 +8,34 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+### Added
+
+- seldon-modular-model 1.1.0, the SELDON team's ModularSELDON package for
+  contract 1.1, ships beside the reference as a second model package, with
+  its own forecaster image (`forecaster-modular`, built by release CI under
+  the same publishing switch) and an opt-in compose service
+  (`--profile forecaster_modular`). It declares `flux_forecast`,
+  `classification` and `redshift`.
+- `run/seldonctl slim_dev worker-test [reference|modular]` runs a
+  forecaster's package tests and the conformance kit in a one-off
+  container. Worker images install pytest, which the modular package's
+  tests use.
+
+### Changed
+
+- The forecast comparison compares the live deployments with a flux head
+  (at most the two registered last) against each other instead of pooling
+  every deployment. Each model gets its own residual histograms with the
+  share within one sigma and the median's bin; with two models they cover
+  the shared set (measurements both forecast from the same detection), and
+  each band gets head-to-head figures: how often each was closer by
+  absolute flux error, ties, and the median difference. Retired releases
+  are no longer compared. `/api/v0/comparison` replaces `histograms` with
+  `models` and adds `head_to_head`. Migration 0017 clears the stored
+  comparison and it is rebuilt under rules version 2, so the page reads as
+  being built until the consumer catches up; registering or retiring a
+  flux deployment also rebuilds it.
+
 ### Fixed
 
 - `summarize_nights` and `release_light_curves` skip a run that starts
