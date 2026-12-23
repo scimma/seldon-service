@@ -35,14 +35,23 @@ REFERENCE_VERSION = "2.1.0"
 REFERENCE_HEADS = {"flux_forecast", "classification", "basis_parameters"}
 
 
-def reference_installed() -> bool:
-    """Say whether the reference model package is installed here.
+MODULAR_DISTRIBUTION = "seldon-modular-model"
+MODULAR = "seldon-modular"
+MODULAR_VERSION = "1.1.0"
+MODULAR_HEADS = {"flux_forecast", "classification", "redshift"}
+
+
+def installed(distribution: str) -> bool:
+    """Say whether a model package's distribution is installed here.
+
+    Args:
+        distribution: The distribution name.
 
     Returns:
-        True when its distribution is installed.
+        True when it is installed.
     """
     try:
-        metadata.version(REFERENCE_DISTRIBUTION)
+        metadata.version(distribution)
     except metadata.PackageNotFoundError:
         return False
     return True
@@ -140,7 +149,9 @@ class WorkerImageTests(SimpleTestCase):
         self.assertRegex(result.stdout.strip(), r"^sha256:[0-9a-f]{64}$")
 
 
-@unittest.skipUnless(reference_installed(), f"{REFERENCE_DISTRIBUTION} not installed")
+@unittest.skipUnless(
+    installed(REFERENCE_DISTRIBUTION), f"{REFERENCE_DISTRIBUTION} not installed"
+)
 class ReferencePackageImageTests(SimpleTestCase):
     """The reference package, where an image installs it."""
 
@@ -175,3 +186,47 @@ class ReferencePackageImageTests(SimpleTestCase):
         )
 
         self.assertEqual(result.stdout.strip().splitlines()[-1], "2")
+
+
+@unittest.skipUnless(
+    installed(MODULAR_DISTRIBUTION), f"{MODULAR_DISTRIBUTION} not installed"
+)
+class ModularPackageImageTests(SimpleTestCase):
+    """The modular package, where an image installs it."""
+
+    def test_modular_package_is_discoverable(self) -> None:
+        """Its entry point is registered under the name workers load."""
+        entry_points = metadata.entry_points(group="seldon.model_packages")
+
+        self.assertEqual([entry.name for entry in entry_points], [MODULAR])
+
+    def test_declares_its_release_contract_and_heads(self) -> None:
+        """The installed wheel is this release, on contract 1.1, with three heads."""
+        declaration = load_package(MODULAR).describe()
+
+        self.assertEqual(metadata.version(MODULAR_DISTRIBUTION), MODULAR_VERSION)
+        self.assertEqual(declaration.package_name, MODULAR_DISTRIBUTION)
+        self.assertEqual(declaration.package_version, MODULAR_VERSION)
+        self.assertEqual(declaration.contract_version, "1.1")
+        self.assertEqual({head.name for head in declaration.heads}, MODULAR_HEADS)
+
+    def test_threads_are_pinned_by_the_package(self) -> None:
+        """Loading the model sets torch's pool to ``SELDON_TORCH_THREADS``,
+        even where ``OMP_NUM_THREADS`` asks for more."""
+        probe = (
+            "from seldon_modular_model.runtime import loaded_model;"
+            "loaded_model();"
+            "import torch; print(torch.get_num_threads())"
+        )
+        env = os.environ.copy()
+        env.update({"SELDON_TORCH_THREADS": "1", "OMP_NUM_THREADS": "3"})
+        result = subprocess.run(
+            [sys.executable, "-c", probe],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=env,
+            cwd="/",
+        )
+
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "1")

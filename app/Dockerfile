@@ -97,6 +97,10 @@ COPY --from=worker-deps /usr/local/lib/python3.13/site-packages/ /usr/local/lib/
 COPY --from=worker-deps /usr/local/bin/ /usr/local/bin/
 COPY --from=worker-deps /opt/seldon/ /opt/seldon/
 
+# Runs the model package's own tests in the image, pytest-style or unittest.
+# Worker images only, so it stays out of requirements.txt.
+RUN pip install --no-cache-dir pytest==9.2.0
+
 RUN mkdir /app
 COPY . /app
 WORKDIR /app
