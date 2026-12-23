@@ -45,9 +45,10 @@
    * @param {?Object} histogram - The model's histogram for the band, if any.
    * @param {string} band - The band.
    * @param {number} yMax - The upper end of the shared y-axis.
+   * @param {number[]} xRange - The plotted residual range.
    * @param {boolean} paired - Whether two models are compared.
    */
-  function drawHistogram(container, model, histogram, band, yMax, paired) {
+  function drawHistogram(container, model, histogram, band, yMax, xRange, paired) {
     const style = bandStyle(band);
     const box = el("div", { class: "histogram" });
     const count = histogram ? histogram.count : 0;
@@ -69,7 +70,7 @@
           type: "bar",
           x: bins.map((b) => (b.low + b.high) / 2),
           y: bins.map((b) => b.count),
-          width: bins.map(() => (histogram ? histogram.bin_width : 0)),
+          width: bins.map(() => histogram.bin_width),
           marker: { color: style.color, line: { color: "#ffffff", width: 1 } },
           customdata: bins.map((b) => [b.low, b.high]),
           hovertemplate: "%{customdata[0]} to %{customdata[1]}: %{y}<extra>" + model.deployment + "</extra>",
@@ -79,7 +80,7 @@
         title: { text: "Band " + band + ": " + model.deployment },
         margin: { t: 40, r: 10, b: 50, l: 50 },
         bargap: 0,
-        xaxis: { title: { text: "(observed - forecast) / forecast uncertainty" }, zeroline: true, range: [-5, 5] },
+        xaxis: { title: { text: "(observed - forecast) / forecast uncertainty" }, zeroline: true, range: xRange },
         yaxis: { title: { text: "Measurements" }, range: [0, Math.max(1, yMax)] },
         height: 300,
       },
@@ -143,9 +144,11 @@
     bands.forEach((band) => {
       const found = body.models.map((m) => m.histograms.find((h) => h.band === band) || null);
       const yMax = Math.max(0, ...found.flatMap((h) => (h ? h.bins.map((b) => b.count) : [0])));
+      const bins = found.find((h) => h).bins;
+      const xRange = [bins[0].low, bins[bins.length - 1].high];
       const row = el("div", { class: "histogram-row" });
       histograms.append(row);
-      body.models.forEach((model, index) => drawHistogram(row, model, found[index], band, yMax, paired));
+      body.models.forEach((model, index) => drawHistogram(row, model, found[index], band, yMax, xRange, paired));
     });
   }
 

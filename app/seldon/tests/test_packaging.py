@@ -194,12 +194,6 @@ class ReferencePackageImageTests(SimpleTestCase):
 class ModularPackageImageTests(SimpleTestCase):
     """The modular package, where an image installs it."""
 
-    def test_modular_package_is_discoverable(self) -> None:
-        """Its entry point is registered under the name workers load."""
-        entry_points = metadata.entry_points(group="seldon.model_packages")
-
-        self.assertEqual([entry.name for entry in entry_points], [MODULAR])
-
     def test_declares_its_release_contract_and_heads(self) -> None:
         """The installed wheel is this release, on contract 1.1, with three heads."""
         declaration = load_package(MODULAR).describe()

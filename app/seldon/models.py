@@ -884,8 +884,6 @@ class ComparisonPair(models.Model):
     """One shared measurement, as both compared deployments forecast it.
 
     Derived data, rebuilt with the object's :class:`ComparisonRow` rows.
-    Requests aggregate pairs in the database, so a request's Python work does
-    not grow with how many pairs fall in the night range.
 
     Attributes:
         dia_object_id: The object's ``diaObjectId``.

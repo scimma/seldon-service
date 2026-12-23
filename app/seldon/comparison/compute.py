@@ -122,7 +122,7 @@ class ComparedRow:
     forecast_flux_err: float
     residual: float
     bin: int
-    abs_error: float = 0.0
+    abs_error: float
     shared: bool = False
 
 
@@ -363,8 +363,6 @@ def pair_rows(
                 newer_abs_error=newer_row.abs_error,
             )
         )
-    marked = [
-        dataclasses.replace(row, shared=index in shared)
-        for index, row in enumerate(rows)
-    ]
-    return marked, pairs
+    for index in shared:
+        rows[index] = dataclasses.replace(rows[index], shared=True)
+    return rows, pairs

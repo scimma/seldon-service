@@ -8,18 +8,17 @@ refresher runs at a time, under a session advisory lock, and a refresh
 stops taking new objects once its time cap is reached; the rest wait for
 the next refresh.
 
-Only the compared deployments' forecasts are compared: the live (not
-retired) deployments that declare a flux-series head or have stored a flux
-forecast, at most the two registered last. When the comparison rules change
+When the comparison rules change
 (``compute.RULES_VERSION``) or the compared deployments change, the stored
 comparison is cleared and rebuilt, and it reads as still being built until
 a refresh ends with nothing left to compute.
 """
 
+import dataclasses
 import logging
 import time
 from collections import defaultdict, deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -60,7 +59,6 @@ MANY_FORECASTS = 200
 
 Fingerprint = tuple[int, int, int, int]
 
-#: How many deployments are compared with each other.
 COMPARED_MAX = 2
 
 #: A per-night count's key: forecast night, deployment, band, histogram bin
@@ -151,7 +149,7 @@ def _refresh(
     scan_started = monotonic()
     compared = compared_deployments()
     state = _current_state(compared)
-    current = _current_fingerprints()
+    current = _current_fingerprints(compared)
     stored = {
         row[0]: tuple(row[1:])
         for row in ComparisonFingerprint.objects.values_list(
@@ -232,16 +230,26 @@ def compared_deployments() -> list[int]:
     Returns:
         Their ids, earlier-registered first.
     """
-    live = ModelDeployment.objects.filter(retired_at__isnull=True).order_by(
-        "registered_at", "pk"
+    live = list(
+        ModelDeployment.objects.filter(retired_at__isnull=True).order_by(
+            "registered_at", "pk"
+        )
+    )
+    undeclared = [d.pk for d in live if not _declares_flux(d.declaration)]
+    with_forecasts = (
+        set(
+            Product.objects.filter(
+                output_kind=OutputKind.FLUX_SERIES,
+                claim__deployment_id__in=undeclared,
+            )
+            .values_list("claim__deployment_id", flat=True)
+            .distinct()
+        )
+        if undeclared
+        else set()
     )
     found = [
-        deployment.pk
-        for deployment in live
-        if _declares_flux(deployment.declaration)
-        or Product.objects.filter(
-            claim__deployment=deployment, output_kind=OutputKind.FLUX_SERIES
-        ).exists()
+        d.pk for d in live if d.pk in with_forecasts or _declares_flux(d.declaration)
     ]
     if len(found) > COMPARED_MAX:
         logger.warning(
@@ -304,24 +312,28 @@ def _current_state(compared: list[int]) -> ComparisonState:
     return state
 
 
-def _current_fingerprints() -> dict[int, Fingerprint]:
-    """Fingerprint every object that has a flux forecast.
+def _current_fingerprints(compared: list[int]) -> dict[int, Fingerprint]:
+    """Fingerprint every object that has a flux forecast from a compared deployment.
+
+    Args:
+        compared: The compared deployments.
 
     Returns:
-        Per ``diaObjectId``: flux forecast count and largest id, then point
-        count and largest id.
+        Per ``diaObjectId``: those flux forecasts' count and largest id, then
+        point count and largest id.
     """
-    products = (
-        Product.objects.filter(output_kind=OutputKind.FLUX_SERIES)
-        .values(object_id=models.F("claim__detection__rubin_object__dia_object_id"))
-        .annotate(count=models.Count("id"), max_id=models.Max("id"))
+    compared_forecasts = Product.objects.filter(
+        output_kind=OutputKind.FLUX_SERIES, claim__deployment_id__in=compared
     )
+    products = compared_forecasts.values(
+        object_id=models.F("claim__detection__rubin_object__dia_object_id")
+    ).annotate(count=models.Count("id"), max_id=models.Max("id"))
     found = {row["object_id"]: (row["count"], row["max_id"]) for row in products}
     points = (
         LightCurvePoint.objects.filter(
-            dia_object_id__in=Product.objects.filter(
-                output_kind=OutputKind.FLUX_SERIES
-            ).values("claim__detection__rubin_object__dia_object_id")
+            dia_object_id__in=compared_forecasts.values(
+                "claim__detection__rubin_object__dia_object_id"
+            )
         )
         .values("dia_object_id")
         .annotate(count=models.Count("id"), max_id=models.Max("id"))
@@ -415,7 +427,7 @@ def _load_payload(product_id: int) -> dict[str, Any]:
 
 
 def _replace_rows(
-    object_id: int, rows: list[ComparedRow], pairs: list[ComparedPair] = ()
+    object_id: int, rows: list[ComparedRow], pairs: Sequence[ComparedPair] = ()
 ) -> None:
     """Swap an object's stored rows and pairs for new ones, keeping counts in step.
 
@@ -440,15 +452,7 @@ def _replace_rows(
     old.delete()
     ComparisonPair.objects.filter(dia_object_id=object_id).delete()
     ComparisonPair.objects.bulk_create(
-        ComparisonPair(
-            dia_object_id=object_id,
-            forecast_night=pair.forecast_night,
-            band=pair.band,
-            older_deployment_id=pair.older_deployment_id,
-            newer_deployment_id=pair.newer_deployment_id,
-            older_abs_error=pair.older_abs_error,
-            newer_abs_error=pair.newer_abs_error,
-        )
+        ComparisonPair(dia_object_id=object_id, **dataclasses.asdict(pair))
         for pair in pairs
     )
     ComparisonRow.objects.bulk_create(

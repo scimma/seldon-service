@@ -34,8 +34,9 @@ from seldon.read import FLUX_UNIT, deployment_label, iso, mjd_to_utc
 COMPARISON_DEFINITION = (
     "Each measurement observed after the last point of a flux forecast's "
     "input packet, in a band the forecast covers, against the most recent "
-    "such forecast from each compared deployment (the live deployments with "
-    "a flux head, at most the two registered last). Forecast flux and "
+    "such forecast from each compared deployment (the live deployments that "
+    "declare a flux head or have stored a flux forecast, at most the two "
+    "registered last). Forecast flux and "
     "uncertainty are interpolated linearly in time between grid points and "
     "converted to nJy through the forecast's zero point; measurements outside "
     "the grid, or where the forecast uncertainty is zero, are skipped. "
@@ -199,9 +200,6 @@ def _head_to_head(
 ) -> dict[str, Any]:
     """Compare the two models on their shared measurements, per band.
 
-    The figures are aggregated in the database, so a request's work does
-    not grow with how many pairs fall in the range.
-
     Args:
         in_range: The night-range filter.
         older: The earlier-registered compared deployment.
@@ -272,7 +270,7 @@ def _histogram(band: str, bins: dict[int, int]) -> dict[str, Any]:
     within = sum(
         bins.get(i, 0)
         for i in range(BIN_COUNT)
-        if -1.0 <= -LIMIT + i * BIN_WIDTH and -LIMIT + (i + 1) * BIN_WIDTH <= 1.0
+        if -1.0 <= _edges(i)[0] and _edges(i)[1] <= 1.0
     )
     return {
         "band": band,
@@ -281,12 +279,8 @@ def _histogram(band: str, bins: dict[int, int]) -> dict[str, Any]:
         "median_bin": _median_bin(bins, count),
         "bin_width": BIN_WIDTH,
         "bins": [
-            {
-                "low": -LIMIT + i * BIN_WIDTH,
-                "high": -LIMIT + (i + 1) * BIN_WIDTH,
-                "count": bins.get(i, 0),
-            }
-            for i in range(BIN_COUNT)
+            {"low": low, "high": high, "count": bins.get(i, 0)}
+            for i, (low, high) in ((i, _edges(i)) for i in range(BIN_COUNT))
         ],
         "below": bins.get(BELOW, 0),
         "above": bins.get(ABOVE, 0),
@@ -316,7 +310,20 @@ def _median_bin(bins: dict[int, int], count: int) -> dict[str, float | None] | N
         return {"low": None, "high": -LIMIT}
     if index == ABOVE:
         return {"low": LIMIT, "high": None}
-    return {"low": -LIMIT + index * BIN_WIDTH, "high": -LIMIT + (index + 1) * BIN_WIDTH}
+    low, high = _edges(index)
+    return {"low": low, "high": high}
+
+
+def _edges(index: int) -> tuple[float, float]:
+    """Give a plotted histogram bin's lower and upper edge.
+
+    Args:
+        index: The bin, from 0 to the bin count less one.
+
+    Returns:
+        Its lower (inclusive) and upper edge, in forecast uncertainties.
+    """
+    return -LIMIT + index * BIN_WIDTH, -LIMIT + (index + 1) * BIN_WIDTH
 
 
 def _row(row: ComparisonRow) -> dict[str, Any]:
@@ -330,7 +337,6 @@ def _row(row: ComparisonRow) -> dict[str, Any]:
         deployment label, head and detection, forecast flux and uncertainty,
         and residual.
     """
-    deployment = row.deployment
     return {
         "dia_object_id": row.dia_object_id,
         "band": row.band,
@@ -338,11 +344,7 @@ def _row(row: ComparisonRow) -> dict[str, Any]:
         "observed_utc": iso(mjd_to_utc(row.observed_mjd)),
         "observed_flux": row.observed_flux,
         "observed_flux_err": row.observed_flux_err,
-        "deployment": deployment_label(
-            deployment.package_name, deployment.package_version
-        ),
-        "package_name": deployment.package_name,
-        "package_version": deployment.package_version,
+        **_deployment(row.deployment),
         "head": row.head,
         "forecast_dia_source_id": row.forecast_dia_source_id,
         "forecast_flux": row.forecast_flux,
