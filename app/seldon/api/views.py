@@ -291,9 +291,10 @@ def comparison(request: HttpRequest) -> HttpResponse:
 
     The comparison is computed ahead of time; this reads one page of it.
     The night range (the last 30 nights by default) selects measurements by
-    the observation night of the forecast each is compared with. The
-    histograms cover every compared measurement in the range; the rows,
-    largest absolute residual first, are paged. The response says when the
+    the observation night of the forecast each is compared with. Each
+    compared model's histograms cover its measurements in the range (with
+    two models, the shared set), with head-to-head figures per band; the
+    rows, largest absolute residual first, are paged. The response says when the
     comparison was last updated and, while it is first being built, that it
     is not ready yet.
 

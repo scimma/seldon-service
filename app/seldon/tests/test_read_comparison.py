@@ -105,6 +105,40 @@ def observe(dia_object_id: int, mjd: float, flux: float, band: str = "g") -> Non
     )
 
 
+def forecast_same_detection(
+    dia_source_id: int,
+    deployment: ModelDeployment,
+    flux: float,
+    flux_err: float,
+) -> None:
+    """Store another deployment's flat forecast of an existing detection.
+
+    Args:
+        dia_source_id: The detection, already forecast by another deployment.
+        deployment: The deployment that made this forecast.
+        flux: The forecast flux, nJy, from MJD 61000 to 61010.
+        flux_err: Its uncertainty, nJy.
+    """
+    detection = Detection.objects.get(dia_source_id=dia_source_id)
+    claim = make_outcome(
+        detection,
+        deployment,
+        FLUX,
+        "product",
+        at("2026-11-12 00:00:00"),
+        payload={
+            "times": [61000.0, 61010.0],
+            "bands": [["lsst", "g"], ["lsst", "g"]],
+            "flux": [flux, flux],
+            "flux_err": [flux_err, flux_err],
+            "zero_point": 31.4,
+        },
+    )
+    Product.objects.filter(claim=claim).update(
+        light_curve={"points": [{"band": "g", "time": detection.observed_mjd}]}
+    )
+
+
 def comparison(
     from_night: date | None = None, to_night: date | None = None
 ) -> dict[str, Any]:
@@ -403,7 +437,8 @@ class ForecastComparisonTests(TestCase):
         self.assertEqual(
             [round(r["residual"], 9) for r in result["rows"]], [6.0, -3.0, 1.0]
         )
-        histograms = {h["band"]: h for h in result["histograms"]}
+        (model,) = result["models"]
+        histograms = {h["band"]: h for h in model["histograms"]}
         self.assertEqual(sorted(histograms), ["g", "r"])
         g = histograms["g"]
         self.assertEqual(g["count"], 2)
@@ -474,3 +509,129 @@ class ForecastComparisonTests(TestCase):
         self.assertEqual(rows_of(past, 14), [])
         (row,) = rows_of(later, 14)
         self.assertEqual(row["forecast_dia_source_id"], 142)
+
+
+class PerModelComparisonTests(TestCase):
+    """Two compared models: per-model figures on the shared set, and
+    head-to-head figures per band."""
+
+    def setUp(self) -> None:
+        """An older deployment forecasts 100 nJy and a newer one 104 nJy, both
+        +/- 10 and from detection 201 of object 20 (night of 20 November
+        2025). Measurements of 110, 108, 106, 101 and 102 nJy make the newer
+        one closer three times, the older once, and one tie."""
+        self.older = make_deployment("1.0.0")
+        self.newer = make_deployment("1.1.0", name="seldon-modular-model")
+        make_forecast(
+            20, 201, self.older, 61000.0, [61000.0, 61010.0], [100.0] * 2, [10.0] * 2
+        )
+        forecast_same_detection(201, self.newer, 104.0, 10.0)
+        for day, flux in enumerate([110.0, 108.0, 106.0, 101.0, 102.0], start=1):
+            observe(20, 61000.0 + day, flux)
+
+    def test_head_to_head_counts_wins_ties_and_the_median_difference(self) -> None:
+        """Three newer wins, one older win, one tie; the differences (newer
+        minus older) are -4, -4, -4, +2 and 0 nJy, so the median is -4."""
+        result = comparison()
+
+        head = result["head_to_head"]
+        self.assertEqual(head["older"]["deployment"], f"{REFERENCE} 1.0.0")
+        self.assertEqual(head["newer"]["deployment"], "seldon-modular-model 1.1.0")
+        (band,) = head["bands"]
+        self.assertEqual(
+            (band["band"], band["shared"], band["newer_closer"], band["older_closer"]),
+            ("g", 5, 3, 1),
+        )
+        self.assertEqual(band["ties"], 1)
+        self.assertAlmostEqual(band["median_difference"], -4.0)
+
+    def test_each_model_is_counted_on_the_shared_set(self) -> None:
+        """A measurement only the older model forecast (object 21) counts
+        outside the shared set, not in its histogram."""
+        make_forecast(
+            21, 211, self.older, 61000.0, [61000.0, 61010.0], [100.0] * 2, [10.0] * 2
+        )
+        observe(21, 61001.0, 100.0)
+
+        result = comparison()
+
+        older, newer = result["models"]
+        self.assertEqual(older["deployment"], f"{REFERENCE} 1.0.0")
+        self.assertEqual((older["shared"], older["outside_shared"]), (5, 1))
+        self.assertEqual((newer["shared"], newer["outside_shared"]), (5, 0))
+        (g,) = older["histograms"]
+        self.assertEqual(g["count"], 5)
+
+    def test_summary_figures_come_from_the_histogram(self) -> None:
+        """The older model's residuals are 1.0, 0.8, 0.6, 0.1 and 0.2: four
+        are within one sigma (1.0 falls in the 1.0 to 1.5 bin) and the
+        median, 0.6, falls in the 0.5 to 1.0 bin."""
+        result = comparison()
+
+        older, _ = result["models"]
+        (g,) = older["histograms"]
+        self.assertAlmostEqual(g["within_one_sigma"], 4 / 5)
+        self.assertEqual(g["median_bin"], {"low": 0.5, "high": 1.0})
+
+    def test_band_with_no_shared_measurements_has_no_figures(self) -> None:
+        """An r measurement only the older model forecast puts band r in the
+        head-to-head block with no shared measurements and no median."""
+        make_forecast(
+            22,
+            221,
+            self.older,
+            61000.0,
+            [61000.0, 61010.0],
+            [100.0] * 2,
+            [10.0] * 2,
+            band="r",
+        )
+        observe(22, 61001.0, 100.0, band="r")
+
+        bands = {b["band"]: b for b in comparison()["head_to_head"]["bands"]}
+
+        self.assertEqual(bands["r"]["shared"], 0)
+        self.assertIsNone(bands["r"]["median_difference"])
+
+    def test_night_range_narrows_the_head_to_head_figures(self) -> None:
+        """A range that starts after 20 November holds no shared
+        measurements."""
+        later = comparison(date(2025, 11, 21), date(2025, 11, 30))
+
+        self.assertEqual(later["head_to_head"]["bands"], [])
+        self.assertEqual([m["shared"] for m in later["models"]], [0, 0])
+
+    def test_rows_belong_to_the_compared_deployments_only(self) -> None:
+        """A retired release's forecasts are not compared at all."""
+        retired = make_deployment("0.9.0", retired=True)
+        forecast_same_detection(201, retired, 50.0, 10.0)
+
+        result = comparison()
+
+        self.assertEqual(
+            {row["deployment"] for row in result["rows"]},
+            {f"{REFERENCE} 1.0.0", "seldon-modular-model 1.1.0"},
+        )
+        self.assertEqual(result["total"], 10)
+
+
+class OneModelComparisonTests(TestCase):
+    """With one compared model the comparison reads as before."""
+
+    def test_one_model_has_its_figures_and_no_head_to_head(self) -> None:
+        """One live flux deployment: one model block counting all its
+        measurements, and no head-to-head block."""
+        deployment = make_deployment("1.0.0")
+        make_forecast(
+            30, 301, deployment, 61000.0, [61000.0, 61010.0], [100.0] * 2, [10.0] * 2
+        )
+        observe(30, 61001.0, 110.0)
+
+        result = comparison()
+
+        (model,) = result["models"]
+        self.assertEqual((model["shared"], model["outside_shared"]), (0, 1))
+        (g,) = model["histograms"]
+        self.assertEqual(g["count"], 1)
+        self.assertIsNone(result["head_to_head"])
+        self.assertEqual(result["total"], 1)

@@ -22,14 +22,16 @@ from seldon.comparison.refresh import (
 from seldon.intake.engine import process_delivery, sweep_pending
 from seldon.models import (
     ComparisonCount,
+    ComparisonPair,
     ComparisonRow,
     ComparisonState,
     Detection,
     LightCurvePoint,
+    ModelDeployment,
     Product,
 )
 from seldon.read.comparison import stored_comparison
-from seldon.tests.test_alert_report import FLUX, make_deployment, make_outcome
+from seldon.tests.test_alert_report import FLUX, at, make_deployment, make_outcome
 from seldon.tests.test_intake_engine import (
     ABOVE,
     OBJECT_ID,
@@ -38,7 +40,11 @@ from seldon.tests.test_intake_engine import (
     delivery,
     source_id,
 )
-from seldon.tests.test_read_comparison import make_forecast, observe
+from seldon.tests.test_read_comparison import (
+    forecast_same_detection,
+    make_forecast,
+    observe,
+)
 
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 
@@ -170,9 +176,10 @@ class RefreshTests(TestCase):
         reads as building, and is rebuilt by the next refresh."""
         refresh_all(NOW)
 
-        with mock.patch.object(refresh, "RULES_VERSION", 2):
+        newer = refresh.RULES_VERSION + 1
+        with mock.patch.object(refresh, "RULES_VERSION", newer):
             result = refresh_comparison(NOW, timedelta(0))
-            self.assertEqual(ComparisonState.objects.get().rules_version, 2)
+            self.assertEqual(ComparisonState.objects.get().rules_version, newer)
             self.assertFalse(ComparisonState.objects.get().complete)
             self.assertEqual((ComparisonRow.objects.count(), counted()), (0, 0))
             self.assertEqual(result.pending, 1)
@@ -199,6 +206,134 @@ class RefreshTests(TestCase):
         self.assertTrue(result.complete)
         self.assertEqual(residuals(2), [(21, 2.0)])
         self.assertEqual(residuals(1), [])
+
+
+def declaring_flux(version: str) -> ModelDeployment:
+    """Register a deployment that declares a flux head but has no forecasts.
+
+    Args:
+        version: Its package version.
+
+    Returns:
+        The deployment.
+    """
+    return ModelDeployment.objects.create(
+        package_name="seldon-modular-model",
+        package_version=version,
+        contract_version="1.1",
+        artifact_digest=f"sha256:modular-{version}",
+        declaration={
+            "heads": [{"name": "flux_forecast", "output_kind": "flux_series"}]
+        },
+    )
+
+
+class ComparedDeploymentTests(TestCase):
+    """Which deployments are compared, and their shared measurements."""
+
+    def setUp(self) -> None:
+        """An older and a newer deployment forecast detection 11 of object 1
+        (100 nJy +/- 4 and 97 nJy +/- 1), with one measurement at 104 nJy."""
+        self.older = make_deployment("1.0.0")
+        self.newer = make_deployment("2.0.0", name="seldon-modular-model")
+        make_forecast(
+            1, 11, self.older, 61000.0, [61000.0, 61010.0], [100.0] * 2, [4.0] * 2
+        )
+        forecast_same_detection(11, self.newer, 97.0, 1.0)
+        observe(1, 61003.0, 104.0)
+
+    def test_shared_measurement_is_stored_as_rows_a_pair_and_counts(self) -> None:
+        """Both rows are shared, one pair holds both absolute errors, and each
+        deployment's count is kept separately as shared."""
+        refresh_all(NOW)
+
+        self.assertEqual(
+            sorted(
+                ComparisonRow.objects.values_list(
+                    "deployment_id", "shared", "abs_error"
+                )
+            ),
+            [(self.older.pk, True, 4.0), (self.newer.pk, True, 7.0)],
+        )
+        (pair,) = ComparisonPair.objects.all()
+        self.assertEqual(
+            (pair.older_deployment_id, pair.newer_deployment_id),
+            (self.older.pk, self.newer.pk),
+        )
+        self.assertEqual((pair.older_abs_error, pair.newer_abs_error), (4.0, 7.0))
+        self.assertEqual(
+            sorted(
+                ComparisonCount.objects.values_list("deployment_id", "shared", "count")
+            ),
+            [(self.older.pk, True, 1), (self.newer.pk, True, 1)],
+        )
+        self.assertEqual(
+            ComparisonState.objects.get().compared, [self.older.pk, self.newer.pk]
+        )
+
+    def test_retired_deployment_is_not_compared(self) -> None:
+        """Retiring the newer deployment rebuilds the comparison without it:
+        the older one's row is no longer shared and the pair is gone."""
+        refresh_all(NOW)
+        ModelDeployment.objects.filter(pk=self.newer.pk).update(
+            retired_at=at("2026-11-20 00:00:00")
+        )
+
+        result = refresh_comparison(NOW, timedelta(0))
+        self.assertFalse(ComparisonState.objects.get().complete)
+        self.assertEqual(result.pending, 1)
+        refresh_all(NOW)
+
+        self.assertEqual(
+            list(ComparisonRow.objects.values_list("deployment_id", "shared")),
+            [(self.older.pk, False)],
+        )
+        self.assertEqual(ComparisonPair.objects.count(), 0)
+        self.assertEqual(ComparisonState.objects.get().compared, [self.older.pk])
+
+    def test_unchanged_compared_set_does_not_rebuild(self) -> None:
+        """A second refresh with the same deployments recomputes nothing."""
+        refresh_all(NOW)
+
+        result = refresh_all(NOW)
+
+        self.assertEqual(result.refreshed, 0)
+        self.assertTrue(ComparisonState.objects.get().complete)
+
+    def test_deployment_declaring_a_flux_head_is_compared_from_registration(
+        self,
+    ) -> None:
+        """With only the older deployment live, a newly registered deployment
+        that declares a flux head but has no forecasts yet joins the compared
+        set and starts a rebuild; it is the newer of the two."""
+        ModelDeployment.objects.filter(pk=self.newer.pk).update(
+            retired_at=at("2026-11-20 00:00:00")
+        )
+        refresh_all(NOW)
+        modular = declaring_flux("1.1.0")
+
+        refresh_comparison(NOW, timedelta(0))
+
+        self.assertEqual(
+            ComparisonState.objects.get().compared, [self.older.pk, modular.pk]
+        )
+        self.assertFalse(ComparisonState.objects.get().complete)
+
+    def test_with_three_live_the_two_latest_are_compared(self) -> None:
+        """A third live flux deployment pushes out the earliest, with a
+        warning."""
+        latest = declaring_flux("1.1.0")
+
+        with self.assertLogs("seldon.comparison.refresh", "WARNING"):
+            refresh_all(NOW)
+
+        self.assertEqual(
+            ComparisonState.objects.get().compared, [self.newer.pk, latest.pk]
+        )
+        self.assertEqual(
+            list(ComparisonRow.objects.values_list("deployment_id", "shared")),
+            [(self.newer.pk, False)],
+        )
 
 
 class SweepInvariantTests(TestCase):

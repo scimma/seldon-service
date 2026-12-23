@@ -501,9 +501,11 @@ class ComparisonEndpointTests(TestCase):
         (row,) = body["rows"]
         self.assertEqual(row["dia_object_id"], "9009")
         self.assertAlmostEqual(row["residual"], 3.0)
-        (histogram,) = body["histograms"]
+        (model,) = body["models"]
+        (histogram,) = model["histograms"]
         self.assertEqual(histogram["band"], "g")
         self.assertEqual(histogram["count"], 2)
+        self.assertIsNone(body["head_to_head"])
 
     def test_default_comparison_covers_the_last_thirty_nights(self) -> None:
         """At 08:00 UTC on 16 November the comparison runs from 17 October."""
@@ -566,7 +568,8 @@ class ComparisonBuildingTests(TestCase):
 
         self.assertTrue(body["building"])
         self.assertIsNone(body["updated_at"])
-        self.assertEqual((body["rows"], body["total"], body["histograms"]), ([], 0, []))
+        self.assertEqual((body["rows"], body["total"], body["models"]), ([], 0, []))
+        self.assertIsNone(body["head_to_head"])
 
 
 class GuardTests(ApiTestCase):

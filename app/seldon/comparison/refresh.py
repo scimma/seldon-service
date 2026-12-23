@@ -8,7 +8,10 @@ refresher runs at a time, under a session advisory lock, and a refresh
 stops taking new objects once its time cap is reached; the rest wait for
 the next refresh.
 
-When the comparison rules change (``compute.RULES_VERSION``), the stored
+Only the compared deployments' forecasts are compared: the live (not
+retired) deployments that declare a flux-series head or have stored a flux
+forecast, at most the two registered last. When the comparison rules change
+(``compute.RULES_VERSION``) or the compared deployments change, the stored
 comparison is cleared and rebuilt, and it reads as still being built until
 a refresh ends with nothing left to compute.
 """
@@ -27,17 +30,21 @@ from seldon_model_contract import OutputKind
 
 from seldon.comparison.compute import (
     RULES_VERSION,
+    ComparedPair,
     ComparedRow,
     ForecastRef,
     compare_object,
     packet_end,
+    pair_rows,
 )
 from seldon.models import (
     ComparisonCount,
     ComparisonFingerprint,
+    ComparisonPair,
     ComparisonRow,
     ComparisonState,
     LightCurvePoint,
+    ModelDeployment,
     Product,
 )
 
@@ -53,8 +60,12 @@ MANY_FORECASTS = 200
 
 Fingerprint = tuple[int, int, int, int]
 
-#: A per-night count's key: forecast night, band and histogram bin.
-CountKey = tuple[date, str, int]
+#: How many deployments are compared with each other.
+COMPARED_MAX = 2
+
+#: A per-night count's key: forecast night, deployment, band, histogram bin
+#: and whether the rows are in the shared set.
+CountKey = tuple[date, int, str, int, bool]
 
 
 @dataclass(frozen=True)
@@ -138,7 +149,8 @@ def _refresh(
         What was done.
     """
     scan_started = monotonic()
-    state = _current_state()
+    compared = compared_deployments()
+    state = _current_state(compared)
     current = _current_fingerprints()
     stored = {
         row[0]: tuple(row[1:])
@@ -177,7 +189,7 @@ def _refresh(
         object_id = left.popleft()
         try:
             with transaction.atomic():
-                written = _refresh_object(object_id, current[object_id], now)
+                written = _refresh_object(object_id, current[object_id], now, compared)
         except DatabaseError:
             raise
         except Exception:
@@ -209,24 +221,86 @@ def _refresh(
     )
 
 
-def _current_state() -> ComparisonState:
-    """Read the stored comparison's state, clearing it if its rules are old.
+def compared_deployments() -> list[int]:
+    """Find the deployments whose flux forecasts are compared.
+
+    A live deployment is compared when it declares a flux-series head, so a
+    newly registered release is compared before its heads are enabled, or
+    when it has stored a flux forecast. Of more than two, the two registered
+    last are compared.
 
     Returns:
-        The state, under the current rules version.
+        Their ids, earlier-registered first.
+    """
+    live = ModelDeployment.objects.filter(retired_at__isnull=True).order_by(
+        "registered_at", "pk"
+    )
+    found = [
+        deployment.pk
+        for deployment in live
+        if _declares_flux(deployment.declaration)
+        or Product.objects.filter(
+            claim__deployment=deployment, output_kind=OutputKind.FLUX_SERIES
+        ).exists()
+    ]
+    if len(found) > COMPARED_MAX:
+        logger.warning(
+            "Comparison: %d live flux deployments; comparing only the %d "
+            "registered last (%s)",
+            len(found),
+            COMPARED_MAX,
+            ", ".join(str(pk) for pk in found[-COMPARED_MAX:]),
+        )
+    return found[-COMPARED_MAX:]
+
+
+def _declares_flux(declaration: Any) -> bool:
+    """Tell whether a stored declaration names a flux-series head.
+
+    Args:
+        declaration: The declaration as the deployment registered it.
+
+    Returns:
+        Whether any of its heads returns a flux series.
+    """
+    heads = declaration.get("heads") if isinstance(declaration, dict) else None
+    return any(
+        isinstance(head, dict)
+        and head.get("output_kind") == OutputKind.FLUX_SERIES.value
+        for head in heads or []
+    )
+
+
+def _current_state(compared: list[int]) -> ComparisonState:
+    """Read the stored comparison's state, clearing it if it is out of date.
+
+    Args:
+        compared: The deployments compared now, earlier-registered first.
+
+    Returns:
+        The state, under the current rules version and compared deployments.
     """
     state = ComparisonState.objects.first()
-    if state is not None and state.rules_version == RULES_VERSION:
+    if (
+        state is not None
+        and state.rules_version == RULES_VERSION
+        and state.compared == compared
+    ):
         return state
     with transaction.atomic():
         ComparisonRow.objects.all().delete()
         ComparisonCount.objects.all().delete()
+        ComparisonPair.objects.all().delete()
         ComparisonFingerprint.objects.all().delete()
         ComparisonState.objects.all().delete()
         state = ComparisonState.objects.create(
-            rules_version=RULES_VERSION, complete=False
+            rules_version=RULES_VERSION, compared=compared, complete=False
         )
-    logger.info("Comparison rebuild started under rules version %d", RULES_VERSION)
+    logger.info(
+        "Comparison rebuild started under rules version %d, comparing %s",
+        RULES_VERSION,
+        compared,
+    )
     return state
 
 
@@ -259,7 +333,9 @@ def _current_fingerprints() -> dict[int, Fingerprint]:
     }
 
 
-def _refresh_object(object_id: int, fingerprint: Fingerprint, now: datetime) -> int:
+def _refresh_object(
+    object_id: int, fingerprint: Fingerprint, now: datetime, compared: list[int]
+) -> int:
     """Recompute one object's rows; call it inside a transaction.
 
     The fingerprint stored is the one read before the object's data was
@@ -270,6 +346,7 @@ def _refresh_object(object_id: int, fingerprint: Fingerprint, now: datetime) -> 
         object_id: The object's ``diaObjectId``.
         fingerprint: Its fingerprint as read for this refresh.
         now: When it was recomputed.
+        compared: The compared deployments, earlier-registered first.
 
     Returns:
         How many rows it now has.
@@ -288,6 +365,7 @@ def _refresh_object(object_id: int, fingerprint: Fingerprint, now: datetime) -> 
         for product in Product.objects.filter(
             output_kind=OutputKind.FLUX_SERIES,
             claim__detection__rubin_object__dia_object_id=object_id,
+            claim__deployment_id__in=compared,
         )
         .order_by("stored_at", "pk")
         .values(
@@ -308,8 +386,8 @@ def _refresh_object(object_id: int, fingerprint: Fingerprint, now: datetime) -> 
     points = LightCurvePoint.objects.filter(dia_object_id=object_id).order_by(
         "observed_mjd", "band"
     )
-    rows = compare_object(forecasts, points, _load_payload)
-    _replace_rows(object_id, rows)
+    rows, pairs = pair_rows(compare_object(forecasts, points, _load_payload), compared)
+    _replace_rows(object_id, rows, pairs)
     product_count, product_max_id, point_count, point_max_id = fingerprint
     ComparisonFingerprint.objects.update_or_create(
         dia_object_id=object_id,
@@ -336,20 +414,43 @@ def _load_payload(product_id: int) -> dict[str, Any]:
     return Product.objects.values_list("payload", flat=True).get(pk=product_id)
 
 
-def _replace_rows(object_id: int, rows: list[ComparedRow]) -> None:
-    """Swap an object's stored rows for new ones, keeping the counts in step.
+def _replace_rows(
+    object_id: int, rows: list[ComparedRow], pairs: list[ComparedPair] = ()
+) -> None:
+    """Swap an object's stored rows and pairs for new ones, keeping counts in step.
 
     Args:
         object_id: The object's ``diaObjectId``.
         rows: Its new rows.
+        pairs: Its new shared-measurement pairs.
     """
     old = ComparisonRow.objects.filter(dia_object_id=object_id)
     deltas: defaultdict[CountKey, int] = defaultdict(int)
-    for row in old.values("forecast_night", "band", "bin").annotate(
-        count=models.Count("id")
-    ):
-        deltas[(row["forecast_night"], row["band"], row["bin"])] -= row["count"]
+    for row in old.values(
+        "forecast_night", "deployment_id", "band", "bin", "shared"
+    ).annotate(count=models.Count("id")):
+        key = (
+            row["forecast_night"],
+            row["deployment_id"],
+            row["band"],
+            row["bin"],
+            row["shared"],
+        )
+        deltas[key] -= row["count"]
     old.delete()
+    ComparisonPair.objects.filter(dia_object_id=object_id).delete()
+    ComparisonPair.objects.bulk_create(
+        ComparisonPair(
+            dia_object_id=object_id,
+            forecast_night=pair.forecast_night,
+            band=pair.band,
+            older_deployment_id=pair.older_deployment_id,
+            newer_deployment_id=pair.newer_deployment_id,
+            older_abs_error=pair.older_abs_error,
+            newer_abs_error=pair.newer_abs_error,
+        )
+        for pair in pairs
+    )
     ComparisonRow.objects.bulk_create(
         ComparisonRow(
             dia_object_id=object_id,
@@ -366,11 +467,15 @@ def _replace_rows(object_id: int, rows: list[ComparedRow]) -> None:
             residual=row.residual,
             abs_residual=abs(row.residual),
             bin=row.bin,
+            abs_error=row.abs_error,
+            shared=row.shared,
         )
         for row in rows
     )
     for row in rows:
-        deltas[(row.forecast_night, row.band, row.bin)] += 1
+        deltas[
+            (row.forecast_night, row.deployment_id, row.band, row.bin, row.shared)
+        ] += 1
     _add_counts(deltas)
 
 
@@ -378,7 +483,7 @@ def _add_counts(deltas: dict[CountKey, int]) -> None:
     """Apply count changes, dropping counts that reach zero.
 
     Args:
-        deltas: Per night, band and bin, how much the count changes.
+        deltas: Per count key, how much the count changes.
     """
     table = ComparisonCount._meta.db_table
     changed = sorted((key, delta) for key, delta in deltas.items() if delta)
@@ -386,10 +491,11 @@ def _add_counts(deltas: dict[CountKey, int]) -> None:
         return
     with connection.cursor() as cursor:
         cursor.executemany(
-            f"INSERT INTO {table} (forecast_night, band, bin, count) "
-            "VALUES (%s, %s, %s, %s) "
-            "ON CONFLICT (forecast_night, band, bin) "
+            f"INSERT INTO {table} "
+            "(forecast_night, deployment_id, band, bin, shared, count) "
+            "VALUES (%s, %s, %s, %s, %s, %s) "
+            "ON CONFLICT (forecast_night, deployment_id, band, bin, shared) "
             f"DO UPDATE SET count = {table}.count + EXCLUDED.count",
-            [[night, band, bin_, delta] for (night, band, bin_), delta in changed],
+            [[*key, delta] for key, delta in changed],
         )
     ComparisonCount.objects.filter(count__lte=0).delete()
