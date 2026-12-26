@@ -399,12 +399,13 @@ class HousekeepingTests(TransactionTestCase):
         a_done = threading.Event()
         errors: list[BaseException] = []
 
-        def sweep(now: datetime) -> None:
+        def sweep(now: datetime, *args: Any) -> engine.SweepResult:
             sweeps.append(threading.current_thread().name)
             if threading.current_thread().name == "consumer-b":
                 b_holding.set()
                 if not a_done.wait(WAIT_SECONDS):
                     raise AssertionError("consumer A never finished")
+            return engine.SweepResult(missed=0, discarded=0)
 
         def run_b() -> None:
             try:

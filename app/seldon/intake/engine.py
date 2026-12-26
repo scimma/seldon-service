@@ -49,6 +49,7 @@ before the transaction ends.
 """
 
 import logging
+import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -172,15 +173,18 @@ class BatchResult:
 
 @dataclass(frozen=True)
 class SweepResult:
-    """What one sweep of expired pending detections did.
+    """What one sweep, or one slice of a sweep, did.
 
     Attributes:
         missed: Detections recorded as missed.
         discarded: Detections discarded with their deliveries.
+        left: The ids of the objects not reached before the time cap; pass
+            them to the next slice. Empty when the sweep is finished.
     """
 
     missed: int
     discarded: int
+    left: Sequence[int] = ()
 
 
 class IntakeLagTally:
@@ -433,8 +437,21 @@ def _skip_delivery(
     return IntakeResult(acknowledge=True, skip_reason=reason)
 
 
-def sweep_pending(now: datetime) -> SweepResult:
-    """Close every pending detection first delivered seven or more days ago.
+def sweep_pending(
+    now: datetime,
+    object_ids: Sequence[int] = (),
+    time_cap: timedelta = timedelta.max,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> SweepResult:
+    """Close pending detections first delivered seven or more days ago.
+
+    A sweep may be done in slices: each stops between objects once its time
+    cap has passed and returns the objects it did not reach, which the
+    caller passes to the next slice. Finding the expired objects scans every
+    pending detection, so it is done once per sweep and is not counted in
+    the cap. At least one object is handled whatever the cap, so every slice
+    makes progress. Each object's detections are read again under its lock,
+    so an object that changed or was deleted between slices is safe.
 
     Only pending detections are considered; an owed one is never touched. A
     detection observed at or after its object's qualifying detection would
@@ -449,20 +466,42 @@ def sweep_pending(now: datetime) -> SweepResult:
 
     Args:
         now: The time the sweep is run for.
+        object_ids: The objects an earlier slice left; when empty, a new
+            sweep starts by finding every object with an expired detection.
+        time_cap: Stop taking objects once this much time has passed
+            handling them.
+        monotonic: The clock the time cap is measured on.
 
     Returns:
-        How many detections were missed and discarded.
+        How many detections were missed and discarded, and the objects left.
     """
     cutoff = now - PENDING_HOLD
-    object_ids = set(
-        _expired_pending(Detection.objects.all(), cutoff).values_list(
-            "rubin_object_id", flat=True
+    if not object_ids:
+        scan_started = monotonic()
+        object_ids = sorted(
+            set(
+                _expired_pending(Detection.objects.all(), cutoff).values_list(
+                    "rubin_object_id", flat=True
+                )
+            )
         )
-    )
-    missed = discarded = 0
+        logger.info(
+            "Pending sweep started: %d objects, found in %.1f s",
+            len(object_ids),
+            monotonic() - scan_started,
+        )
+    missed = discarded = handled = 0
+    started = monotonic()
     for object_id in object_ids:
+        if handled and monotonic() - started >= time_cap.total_seconds():
+            break
+        handled += 1
         with transaction.atomic():
-            rubin_object = RubinObject.objects.select_for_update().get(pk=object_id)
+            rubin_object = (
+                RubinObject.objects.select_for_update().filter(pk=object_id).first()
+            )
+            if rubin_object is None:  # another consumer's sweep deleted it
+                continue
             expired = list(_expired_pending(rubin_object.detections.all(), cutoff))
             qualifying = rubin_object.qualifying_detection
             missed_ids = [
@@ -488,8 +527,16 @@ def sweep_pending(now: datetime) -> SweepResult:
                     cross_deliveries__isnull=True,
                 ).delete()
                 rubin_object.delete()
-    logger.info("Pending sweep: %d missed, %d discarded", missed, discarded)
-    return SweepResult(missed=missed, discarded=discarded)
+    left = object_ids[handled:]
+    logger.info(
+        "Pending sweep: %d missed, %d discarded, %d objects in %.1f s, %d left",
+        missed,
+        discarded,
+        handled,
+        monotonic() - started,
+        len(left),
+    )
+    return SweepResult(missed=missed, discarded=discarded, left=left)
 
 
 def _expired_pending(

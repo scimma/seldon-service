@@ -764,6 +764,48 @@ class SweepTests(TestCase):
         )
         self.assertTrue(LightCurvePoint.objects.filter(pk=shared.pk).exists())
 
+    def test_sweep_stops_at_its_time_cap_and_returns_the_rest(self) -> None:
+        """Three objects' detections have expired and each takes 1.5 s to
+        close. With a 2 s cap the first slice closes two and returns the
+        third; the next slice closes it."""
+        for n in range(3):
+            process_delivery(
+                delivery(0, "babamul", object_id=OTHER_OBJECT_ID + n), THRESHOLDS
+            )
+        now = RECEIVED + timedelta(days=7)
+
+        def elapsed() -> float:
+            return 1.5 * (3 - RubinObject.objects.count())
+
+        first = sweep_pending(now, time_cap=timedelta(seconds=2), monotonic=elapsed)
+
+        self.assertEqual((first.discarded, len(first.left)), (2, 1))
+        self.assertEqual(
+            list(RubinObject.objects.values_list("pk", flat=True)), list(first.left)
+        )
+        second = sweep_pending(
+            now, first.left, time_cap=timedelta(seconds=2), monotonic=elapsed
+        )
+        self.assertEqual((second.discarded, len(second.left)), (1, 0))
+        self.assertFalse(RubinObject.objects.exists())
+
+    def test_slice_rereads_objects_changed_since_the_sweep_started(self) -> None:
+        """Of two objects an earlier slice left, one was since deleted and
+        the other qualified, so its detection is owed: the slice passes over
+        the first and leaves the second alone."""
+        process_delivery(delivery(0, "babamul"), THRESHOLDS)
+        process_delivery(delivery(0, "babamul", object_id=OTHER_OBJECT_ID), THRESHOLDS)
+        qualified = RubinObject.objects.get(dia_object_id=OBJECT_ID).pk
+        gone = RubinObject.objects.get(dia_object_id=OTHER_OBJECT_ID).pk
+        now = RECEIVED + timedelta(days=7)
+        sweep_pending(now, [gone])
+        process_delivery(delivery(0, "fink", ABOVE), THRESHOLDS)
+
+        result = sweep_pending(now, [gone, qualified])
+
+        self.assertEqual((result.missed, result.discarded, len(result.left)), (0, 0, 0))
+        self.assertEqual(state_of(0), Detection.State.OWED)
+
     def test_sweep_never_touches_owed_detections(self) -> None:
         """Fink qualifies night 0, then Babamul delivers night 1 and is owed
         too; both were first delivered thirty days before the sweep. The
