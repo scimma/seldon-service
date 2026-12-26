@@ -8,6 +8,8 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-26
+
 ### Fixed
 
 - The hourly sweep of expired pending detections no longer keeps the
