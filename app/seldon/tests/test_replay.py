@@ -825,7 +825,8 @@ class ReplayIntakeTests(TestCase):
         """101 Babamul messages a second apart from T0 then one at T0+200 s:
         the first run of 100 is received at T0, its first message's time; the
         sweep due at T0+30 s, inside that run, fires at T0+200 s, after all
-        100 are acknowledged and before the last message is released."""
+        100 are acknowledged and before the last message is released. Each
+        sweep is uncapped, so its result does not depend on machine speed."""
         published = [T0 + timedelta(seconds=i) for i in range(100)]
         published.append(T0 + timedelta(seconds=200))
         with tempfile.TemporaryDirectory() as tmp:
@@ -842,10 +843,13 @@ class ReplayIntakeTests(TestCase):
             replay = replay_of(root, ReplayMode.ORDERED, FakeWall())
             sweeps: list[tuple[datetime, int]] = []
 
-            def spy(now: datetime) -> Any:
+            def spy(
+                now: datetime, left: Any, time_cap: timedelta, monotonic: Any
+            ) -> Any:
+                self.assertEqual(time_cap, timedelta.max)
                 commits = replay.consumer("babamul").commits
                 sweeps.append((now, commits[-1].offset if commits else 0))
-                return sweep_pending(now)
+                return sweep_pending(now, left, time_cap, monotonic)
 
             with mock.patch(
                 "seldon.management.commands.consume_alerts.sweep_pending", spy

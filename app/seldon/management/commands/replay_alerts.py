@@ -181,6 +181,8 @@ def run_replay(
         poll_timeout=poll_timeout,
         max_messages=DEFAULT_MAX_MESSAGES,
         sweep_interval=sweep_interval,
+        # Uncapped, so what a replay stores never depends on machine speed.
+        sweep_time_cap=timedelta.max,
         clock=replay.clock,
         before_cycle=replay.before_cycle,
         finished=replay.finished,

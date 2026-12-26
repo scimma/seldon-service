@@ -23,8 +23,10 @@ broker is delivering is recorded as a suspected gap; every broker quiet at
 once is Rubin not sending, not a broker's gap. Each consumer records a
 heartbeat about once a minute, whether or not anything arrived, so a
 consumer that has stopped can be told from a quiet night. Pending detections
-are swept at start and every hour. The wall time spent in each intake stage
-is logged every five minutes and once at shutdown.
+are swept at start and every hour, in slices of a couple of seconds with a
+pause between them, so the brokers go on being polled during a large sweep.
+The wall time spent in each intake stage is logged every five minutes and
+once at shutdown.
 
 Several consumer processes may run at once, in the same consumer groups,
 each reading every broker; Kafka spreads the partitions among them. A
@@ -57,9 +59,10 @@ import os
 import signal
 import socket
 import threading
+import time
 from collections import deque
 from dataclasses import dataclass
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from types import FrameType
 from typing import Any
@@ -106,6 +109,13 @@ DEFAULT_HEARTBEAT_SECONDS = 60.0
 #: How often pending detections are swept, in minutes.
 DEFAULT_SWEEP_MINUTES = 60.0
 
+#: The most time one slice of a sweep spends before intake goes on, and the
+#: least time between slices, in seconds. Together they bound the sweep's
+#: share of the loop: without the pause a slice in every cycle would leave
+#: intake too little time to keep up on a busy night.
+DEFAULT_SWEEP_SECONDS = 2.0
+DEFAULT_SWEEP_PAUSE_SECONDS = 10.0
+
 #: How often the stored forecast comparison is refreshed, in minutes, and
 #: the most time one refresh spends before leaving the rest for the next.
 DEFAULT_REFRESH_MINUTES = 2.0
@@ -116,7 +126,7 @@ BACKOFF_START = 1.0
 BACKOFF_MAX = 60.0
 
 #: The Postgres advisory lock key (a fixed 64-bit integer) the consumer
-#: process doing housekeeping holds for the length of one sweep or one
+#: process doing housekeeping holds for the length of one sweep slice or one
 #: silence check. Advisory locks are per database, so a replay database's
 #: consumers never contend with the live ones.
 HOUSEKEEPING_LOCK_KEY = 0x5E1D0_4005E
@@ -263,10 +273,13 @@ class IntakeConsumer:
         poll_timeout: float = DEFAULT_POLL_TIMEOUT,
         max_messages: int = DEFAULT_MAX_MESSAGES,
         sweep_interval: timedelta = timedelta(minutes=DEFAULT_SWEEP_MINUTES),
+        sweep_time_cap: timedelta = timedelta(seconds=DEFAULT_SWEEP_SECONDS),
+        sweep_pause: timedelta = timedelta(seconds=DEFAULT_SWEEP_PAUSE_SECONDS),
         refresh_interval: timedelta = timedelta(minutes=DEFAULT_REFRESH_MINUTES),
         refresh_time_cap: timedelta = timedelta(seconds=DEFAULT_REFRESH_SECONDS),
         heartbeat_interval: timedelta = timedelta(seconds=DEFAULT_HEARTBEAT_SECONDS),
         clock: Callable[[], datetime] = utc_now,
+        monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] | None = None,
         before_cycle: Callable[[], None] | None = None,
         finished: Callable[[], bool] | None = None,
@@ -286,12 +299,15 @@ class IntakeConsumer:
                 without waiting.
             max_messages: Most alerts taken in one poll.
             sweep_interval: How often to sweep pending detections.
+            sweep_time_cap: The most time one slice of a sweep spends.
+            sweep_pause: The least time between a sweep's slices.
             refresh_interval: How often to refresh the stored forecast
                 comparison.
             refresh_time_cap: The most time one comparison refresh spends.
             heartbeat_interval: How often to record the heartbeat.
             clock: Returns the current aware UTC time; also the commit time
                 each alert's intake lag is measured to.
+            monotonic: The clock a sweep's slices and pauses are measured on.
             sleep: Waits a number of seconds; by default a wait that
                 ``stop`` cuts short.
             before_cycle: Called at the start of every cycle, before the
@@ -317,6 +333,9 @@ class IntakeConsumer:
         self._max_messages = max_messages
         self._batch_size = intake.batch_size
         self._sweep_interval = sweep_interval
+        self._sweep_time_cap = sweep_time_cap
+        self._sweep_pause = sweep_pause
+        self._monotonic = monotonic
         self._refresh_interval = refresh_interval
         self._refresh_time_cap = refresh_time_cap
         self._heartbeat_interval = heartbeat_interval
@@ -329,6 +348,9 @@ class IntakeConsumer:
         self._backoff = BACKOFF_START
         self._unsaved_gaps: list[StreamGapReport] = []
         self._next_sweep: datetime | None = None
+        self._sweep_left: Sequence[int] = ()
+        self._sweep_started = datetime.min.replace(tzinfo=UTC)
+        self._next_slice = 0.0
         self._next_refresh: datetime | None = None
         self._baselined = False
         self._before_cycle = before_cycle
@@ -526,23 +548,40 @@ class IntakeConsumer:
     def _sweep_if_due(self) -> bool:
         """Sweep pending detections at start and every sweep interval.
 
-        The sweep runs in one transaction holding the housekeeping lock. When
-        another process holds it, or the sweep conflicts with another
-        process's writes, it is skipped and tried again on the next cycle.
+        A sweep is done in slices, at most one a cycle, each stopping at the
+        time cap; the next one waits for the pause to pass while the cycles
+        between go on reading brokers. Each slice runs in its own transaction
+        holding the housekeeping lock, so an error undoes only that slice.
+        Every slice judges expiry at the time the sweep started, so slicing
+        does not change which detections a sweep closes.
+        When another process holds the lock, or the slice conflicts with
+        another process's writes, it is skipped and tried again on the next
+        cycle. A sweep that outlasts the interval is followed at once by the
+        next.
 
         Returns:
-            ``False`` when a database error stopped the sweep; it is retried
+            ``False`` when a database error stopped the slice; it is retried
             on the next cycle.
         """
         now = self._clock()
-        if self._next_sweep is not None and now < self._next_sweep:
+        starting = not self._sweep_left
+        if starting:
+            if self._next_sweep is not None and now < self._next_sweep:
+                return True
+            self._sweep_started = now
+        elif self._monotonic() < self._next_slice:
             return True
         try:
             with transaction.atomic():
                 if not housekeeping_lock():
                     logger.debug("Another consumer holds housekeeping; no sweep")
                     return True
-                sweep_pending(now)
+                result = sweep_pending(
+                    self._sweep_started,
+                    self._sweep_left,
+                    self._sweep_time_cap,
+                    self._monotonic,
+                )
         except DatabaseError as error:
             if is_concurrency_conflict(error):
                 logger.warning("Sweep conflicted with another consumer; retrying")
@@ -550,7 +589,10 @@ class IntakeConsumer:
             logger.exception("Database error sweeping pending detections")
             self._reset_connection()
             return False
-        self._next_sweep = now + self._sweep_interval
+        self._sweep_left = result.left
+        self._next_slice = self._monotonic() + self._sweep_pause.total_seconds()
+        if starting:
+            self._next_sweep = now + self._sweep_interval
         return True
 
     def _refresh_if_due(self) -> bool:
@@ -799,6 +841,18 @@ class Command(BaseCommand):
             help="Minutes between sweeps of pending detections.",
         )
         parser.add_argument(
+            "--sweep-seconds",
+            type=float,
+            default=DEFAULT_SWEEP_SECONDS,
+            help="Most seconds one slice of a sweep spends before intake goes on.",
+        )
+        parser.add_argument(
+            "--sweep-pause-seconds",
+            type=float,
+            default=DEFAULT_SWEEP_PAUSE_SECONDS,
+            help="Least seconds between the slices of one sweep.",
+        )
+        parser.add_argument(
             "--comparison-refresh-minutes",
             type=float,
             default=DEFAULT_REFRESH_MINUTES,
@@ -848,6 +902,8 @@ class Command(BaseCommand):
             poll_timeout=options["poll_timeout"],
             max_messages=options["max_messages"],
             sweep_interval=timedelta(minutes=options["sweep_minutes"]),
+            sweep_time_cap=timedelta(seconds=options["sweep_seconds"]),
+            sweep_pause=timedelta(seconds=options["sweep_pause_seconds"]),
             refresh_interval=timedelta(minutes=options["comparison_refresh_minutes"]),
             refresh_time_cap=timedelta(seconds=options["comparison_refresh_seconds"]),
             timer=timer,

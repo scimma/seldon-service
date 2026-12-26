@@ -8,6 +8,16 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+### Fixed
+
+- The hourly sweep of expired pending detections no longer keeps the
+  consumer from polling its brokers. A large sweep could outlast Kafka's
+  5-minute poll limit and get the consumer dropped by every broker. It now
+  runs in slices of at most 2 s, at least 10 s apart, each committed on its
+  own, and logs each slice's duration and how many objects are left. Set
+  them with `consume_alerts --sweep-seconds` and `--sweep-pause-seconds`
+  (#63).
+
 ## [0.8.0] - 2026-12-23
 
 ### Added

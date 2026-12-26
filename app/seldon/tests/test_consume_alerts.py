@@ -11,6 +11,7 @@ Expected owed detections are worked out here from the recorded alerts and
 the thresholds these tests configure, never from the consumer or the engine.
 """
 
+import dataclasses
 import copy
 import os
 import signal
@@ -39,6 +40,7 @@ from seldon.infrastructure.brokers.base import (
 from seldon.infrastructure.brokers.kafka import KafkaBrokerAdapter
 from seldon.infrastructure.brokers.parsers import parse_alert
 from seldon.management.commands.consume_alerts import IntakeConsumer
+from seldon.intake.engine import process_delivery, sweep_pending
 from seldon.models import Delivery as StoredDelivery
 from seldon.models import (
     ConsumerHeartbeat,
@@ -1643,6 +1645,153 @@ class IntakeConsumerTests(TestCase):
         later.run()
 
         self.assertFalse(Detection.objects.exists())
+
+
+class PendingSweepSliceTests(TestCase):
+    """A large sweep is done in slices, with the brokers polled in between.
+
+    Four made-up Babamul deliveries, each of its own object, are stored and a
+    consumer is started eight days later, so its sweep has four objects. A
+    zero time cap makes each slice handle exactly one of them.
+    """
+
+    SWEEP = "seldon.management.commands.consume_alerts.sweep_pending"
+
+    def setUp(self) -> None:
+        """Store the expired pending detections."""
+        self.objects = 4
+        consumer: IntakeConsumer
+        adapter = FakeAdapter(
+            FakeStream(
+                "babamul", [made_up_delivery(n, "babamul") for n in range(self.objects)]
+            ),
+            on_exhausted=lambda: consumer.stop(),
+        )
+        consumer = IntakeConsumer(
+            [adapter], THRESHOLDS, intake(), poll_timeout=0.0, clock=FakeClock(RECEIVED)
+        )
+        consumer.run()
+        self.assertEqual(Detection.objects.count(), self.objects)
+
+    def left_at_each_poll(
+        self,
+        polls: int,
+        pause: float,
+        poll_seconds: float,
+        clock_step: timedelta = timedelta(0),
+    ) -> tuple[list[int], list[float]]:
+        """Run a consumer over the expired detections and a quiet broker.
+
+        The wall clock moves less than an hour in all, so the hourly sweep is
+        never due again.
+
+        Args:
+            polls: How many polls to make before stopping.
+            pause: The least seconds between slices.
+            poll_seconds: How long each poll takes on the slices' clock.
+            clock_step: How far the wall clock moves on each poll.
+
+        Returns:
+            How many detections were left at each poll, and the outage
+            backoffs slept.
+        """
+        left: list[int] = []
+        sleeps: list[float] = []
+        elapsed = [0.0]
+        clock = FakeClock(RECEIVED + timedelta(days=8))
+        consumer: IntakeConsumer
+
+        def on_poll() -> None:
+            left.append(Detection.objects.count())
+            elapsed[0] += poll_seconds
+            clock.now += clock_step
+            if len(left) >= polls:
+                consumer.stop()
+
+        def sleep(seconds: float) -> None:
+            if seconds:
+                sleeps.append(seconds)
+            if len(sleeps) > 3:
+                consumer.stop()
+
+        consumer = IntakeConsumer(
+            [FakeAdapter(FakeStream("babamul", []), on_poll=on_poll)],
+            THRESHOLDS,
+            intake(),
+            poll_timeout=0.0,
+            sweep_time_cap=timedelta(0),
+            sweep_pause=timedelta(seconds=pause),
+            clock=clock,
+            monotonic=lambda: elapsed[0],
+            sleep=sleep,
+        )
+        consumer.run()
+        return left, sleeps
+
+    def test_brokers_are_polled_between_slices_until_the_sweep_is_done(self) -> None:
+        """One object goes before each poll until none is left, without
+        waiting for the next hourly sweep."""
+        left, sleeps = self.left_at_each_poll(self.objects, pause=0, poll_seconds=0)
+
+        self.assertEqual(left, list(range(self.objects))[::-1])
+        self.assertEqual(sleeps, [])
+
+    def test_next_slice_waits_for_the_pause(self) -> None:
+        """With 10 s between slices and polls 5 s long, every second cycle
+        only reads the brokers."""
+        n = self.objects
+        left, _ = self.left_at_each_poll(4, pause=10, poll_seconds=5)
+
+        self.assertEqual(left, [n - 1, n - 1, n - 2, n - 2])
+
+    def test_detection_expiring_during_the_sweep_waits_for_the_next(self) -> None:
+        """The last object has a second detection that expires ten minutes
+        after the sweep starts. Its slice runs fifteen minutes in and
+        discards only the first, as a sweep done in one go would."""
+        first = made_up_delivery(self.objects - 1, "babamul")
+        later = dataclasses.replace(
+            first,
+            detection=dataclasses.replace(
+                first.detection,
+                observed_mjd=first.detection.observed_mjd + 1,
+                dia_source_id=first.detection.dia_source_id + 1,
+            ),
+            received_at=RECEIVED + timedelta(days=1, minutes=10),
+        )
+        process_delivery(later, THRESHOLDS)
+
+        left, _ = self.left_at_each_poll(
+            4, pause=0, poll_seconds=0, clock_step=timedelta(minutes=5)
+        )
+
+        self.assertEqual(left, [4, 3, 2, 1])
+        self.assertEqual(
+            Detection.objects.get().dia_source_id, later.detection.dia_source_id
+        )
+
+    def test_failed_slice_keeps_the_earlier_ones_and_is_retried(self) -> None:
+        """The second slice deletes its object and then hits a database
+        error: its deletion is undone, the first slice's is not, and after
+        one backoff the sweep goes on where it stopped."""
+        n = self.objects
+        results: list[int] = []
+
+        def failing_second(*args: Any) -> Any:
+            result = sweep_pending(*args)
+            results.append(Detection.objects.count())
+            if len(results) == 2:
+                raise OperationalError("connection lost")
+            return result
+
+        with (
+            mock.patch(self.SWEEP, failing_second),
+            self.assertLogs("seldon.consumer", "ERROR"),
+        ):
+            left, sleeps = self.left_at_each_poll(3, pause=0, poll_seconds=0)
+
+        self.assertEqual(results, [n - 1, n - 2, n - 2, n - 3])
+        self.assertEqual(left, [n - 1, n - 2, n - 3])
+        self.assertEqual(sleeps, [1.0])
 
 
 class ComparisonRefreshScheduleTests(TestCase):

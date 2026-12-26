@@ -114,6 +114,8 @@ SELDON_BABAMUL_GROUP_ID = <Babamul username>-seldon-consumer
 - **Heartbeat:** each replica records a heartbeat in `ConsumerHeartbeat` about once a minute, once every broker's batches in a cycle have committed, whether or not alerts arrived. A batch that fails on every attempt stops that replica's heartbeat. The gauge reports the newest heartbeat across replicas, so with several replicas one stalled replica does not show; it does with one. The metrics sidecar reports the newest as `seldon_consumer_heartbeat_age_seconds`, so a stopped consumer can be told from a quiet night.
 - **How many:** one batched process is expected to take about 45 alerts a second. The intake target of 150 a second, with a margin, needs about four or five.
 
+**Pending sweep** (`consume_alerts --sweep-minutes`, default 60; `--sweep-seconds`, default 2; `--sweep-pause-seconds`, default 10): every hour the consumer closes the detections that have been pending for seven days. It works in slices of at most `--sweep-seconds`, with at least `--sweep-pause-seconds` between them, and goes on reading brokers in the pauses, so a busy night seven days earlier does not stall intake. Each slice logs what it closed, how long it took and how many objects are left. If the number left keeps growing from one sweep to the next, shorten the pause.
+
 **Stage timing** (`consume_alerts --timing-seconds`, default 300): the consumer logs the wall time spent in each intake stage (poll wait, decode, parse, database work, broker commit) at this interval and once at shutdown.
 
 ### Forecaster processes
