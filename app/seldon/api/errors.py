@@ -7,7 +7,7 @@ raised with a code from this table, so a view cannot pair a code with the
 wrong status.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -61,6 +61,8 @@ class ApiError(Exception):
         message: The human-readable message.
         params: The request parameters at fault, as the client sent them.
         retry_after: Seconds to wait before a retry, or ``None``.
+        extra: Further members of the body, such as the choices the caller
+            can pick from.
     """
 
     def __init__(
@@ -69,6 +71,7 @@ class ApiError(Exception):
         message: str,
         params: Sequence[str] = (),
         retry_after: int | None = None,
+        extra: Mapping[str, Any] | None = None,
     ) -> None:
         """Describe the error.
 
@@ -77,12 +80,14 @@ class ApiError(Exception):
             message: The human-readable message.
             params: The request parameters at fault.
             retry_after: Seconds to wait before a retry, or ``None``.
+            extra: Further members of the body.
         """
         super().__init__(message)
         self.code = code
         self.message = message
         self.params = tuple(params)
         self.retry_after = retry_after
+        self.extra = dict(extra or {})
 
     @property
     def status(self) -> int:
@@ -94,10 +99,11 @@ class ApiError(Exception):
 
         Returns:
             The code, message and whether a retry can help; the one
-            parameter at fault as ``param`` or several as ``params``; and
-            the seconds to wait when there are any.
+            parameter at fault as ``param`` or several as ``params``; the
+            seconds to wait when there are any; and any further members.
         """
         body: dict[str, Any] = {
+            **self.extra,
             "code": self.code,
             "message": self.message,
             "retryable": ERROR_CODES[self.code].retryable,
