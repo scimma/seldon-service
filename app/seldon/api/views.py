@@ -284,9 +284,8 @@ def forecast(
             f"Object {dia_object_id} has no flux forecast for diaSourceId "
             f"{dia_source_id} from that deployment head.",
         )
-    return api_response(
-        found, provenance={name: found.pop(name) for name in ("model", "input")}
-    )
+    provenance = {name: found.pop(name) for name in ("model", "input")}
+    return api_response(found, provenance=provenance)
 
 
 @api_endpoint(("from_night", "to_night", "limit", "offset"))

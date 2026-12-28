@@ -15,7 +15,7 @@ MESSAGES = {
     CaveatCode.SPARSE_LIGHT_CURVE.value: (
         "The model used {n_observations} observations; it was trained on "
         "light curves with at least {min_points}.",
-        "The model had fewer observations than the light curves it was " "trained on.",
+        "The model had fewer observations than its training light curves.",
     ),
     CaveatCode.UNTRAINED_BAND.value: (
         "The model had no training data for these bands: {bands}.",

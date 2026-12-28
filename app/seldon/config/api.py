@@ -27,6 +27,18 @@ BROKER_NAMES = tuple(
 )
 
 
+def _names(value: str) -> tuple[str, ...]:
+    """Split a comma-separated list of names.
+
+    Args:
+        value: The comma-separated text.
+
+    Returns:
+        Each name that is not blank, in the order given.
+    """
+    return tuple(name.strip() for name in value.split(",") if name.strip())
+
+
 class ApiSettings(BaseSettings):
     """The API's and the chat tools' limits.
 
@@ -75,8 +87,7 @@ class ApiSettings(BaseSettings):
     @property
     def broker_names(self) -> tuple[str, ...]:
         """The names in ``described_brokers``, in the order given."""
-        names = (name.strip() for name in self.described_brokers.split(","))
-        return tuple(name for name in names if name)
+        return _names(self.described_brokers)
 
     @field_validator("described_brokers")
     @classmethod
@@ -92,10 +103,10 @@ class ApiSettings(BaseSettings):
         Raises:
             ValueError: If a name is not a known broker's.
         """
-        for name in value.split(","):
-            if name.strip() and name.strip() not in BROKER_NAMES:
+        for name in _names(value):
+            if name not in BROKER_NAMES:
                 raise ValueError(
-                    f"unknown broker {name.strip()!r}; known: {', '.join(BROKER_NAMES)}"
+                    f"unknown broker {name!r}; known: {', '.join(BROKER_NAMES)}"
                 )
         return value
 

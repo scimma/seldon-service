@@ -246,12 +246,12 @@ def _object_records(
         if not settled:
             unresolved.append({**common, "state": detection.state})
         event = (detection.qualification or {}).get("qualifying_event") or None
+        if detailed:
+            event = _marked(event)
         for claim in settled:
             record = {**common, **outcome_fields(claim), "qualifying_event": event}
             if detailed:
-                record.update(
-                    _detail_fields(claim, common), qualifying_event=_marked(event)
-                )
+                record.update(_detail_fields(claim, common))
             outcome = settled_outcome(claim)
             records.append(
                 (record, outcome.pk if isinstance(outcome, Product) else None)
@@ -393,8 +393,9 @@ def forecast_grid(
 
     Returns:
         The forecast's identifiers, its deployment label, model, input and
-        caveats, and its flux series (see ``flux_series``); ``None`` when the object has no such
-        detection, or the deployment head no flux forecast for it.
+        caveats, and its flux series (see ``flux_series``); ``None`` when the
+        object has no such detection, or the deployment head no flux forecast
+        for it.
     """
     claim = (
         OutcomeClaim.objects.filter(
