@@ -108,16 +108,19 @@ class ModelPerformanceTests(TestCase):
         self.assertEqual(found["head_to_head"]["bands"][0]["newer_closer"], 1)
 
     def test_comparison_being_built_says_so(self) -> None:
-        """Before the first build there are no figures, a caveat, and no
-        claim that a compared model was left out."""
-        self.forecast("1.0.0")
+        """Before the first build there are no figures, a caveat, and only
+        the model the build will not compare is named as left out."""
+        self.forecast("1.0.0", "2.0.0", "3.0.0")
 
         found = self.report()
 
         self.assertIs(found["comparison"]["building"], True)
         self.assertIsNone(found["comparison"]["head_to_head"])
         self.assertIn("comparison_building", [c["code"] for c in found["caveats"]])
-        self.assertEqual(found["comparison"]["live_models_left_out"], [])
+        self.assertEqual(
+            found["comparison"]["live_models_left_out"],
+            [{"name": REFERENCE, "version": "1.0.0"}],
+        )
 
     def test_nights_are_labeled_and_added_up(self) -> None:
         """Two nights' outcomes add up per model; alerts of a night that is

@@ -79,12 +79,13 @@ IDENTIFIER_KEYS = frozenset(
 
 TOO_EXPENSIVE_MESSAGE = (
     "The request exceeded the per-request time budget. Retrying the same "
-    "request will not help; ask for a shorter range or a smaller page."
+    "request will not help; ask for a shorter range, fewer objects or a "
+    "smaller page."
 )
 UNAVAILABLE_MESSAGE = "The service database is temporarily unavailable; retry later."
 BUSY_MESSAGE = (
-    "The service is running as many class searches and lookups of several "
-    "objects as it allows at once ({limit}); retry in {seconds} seconds."
+    "The service is running as many class searches, lookups and chat reports "
+    "as it allows at once ({limit}); retry in {seconds} seconds."
 )
 INTERNAL_MESSAGE = "The service failed to answer this request."
 
@@ -189,7 +190,7 @@ def error_response(error: ApiError) -> JsonResponse:
     return response
 
 
-def _set_statement_timeout(seconds: float) -> None:
+def set_statement_timeout(seconds: float) -> None:
     """Set the current transaction's ``statement_timeout``.
 
     The value lapses when the transaction ends. It is rounded up to whole
@@ -274,7 +275,7 @@ def run_guarded(
         with transaction.atomic():
             with connection.cursor() as cursor:
                 cursor.execute("SET TRANSACTION READ ONLY")
-            _set_statement_timeout(budget)
+            set_statement_timeout(budget)
             if heavy:
                 _take_heavy_slot()
             result = fn()

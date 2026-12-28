@@ -5,6 +5,7 @@ then the newest calls with their arguments. The records do not say who
 called. They are kept for ``SELDON_TOOL_CALL_RETENTION_DAYS`` days.
 """
 
+import json
 from argparse import ArgumentParser
 from collections import defaultdict
 from datetime import timedelta
@@ -13,9 +14,20 @@ from typing import Any
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
-from seldon.mcp.projection import to_text
 from seldon.models import ToolCall
 from seldon.read import percentile_value
+
+
+def _text(value: Any) -> str:
+    """Render what a caller sent, safe to print in a terminal.
+
+    Args:
+        value: The stored value.
+
+    Returns:
+        Its JSON, with every character outside ASCII escaped.
+    """
+    return json.dumps(value, separators=(",", ":"))
 
 
 class Command(BaseCommand):
@@ -71,10 +83,10 @@ class Command(BaseCommand):
         newest = calls.order_by("-called_at", "-pk")[: options["recent"]]
         for call in newest:
             undeclared = (
-                f" undeclared={to_text(call.undeclared)}" if call.undeclared else ""
+                f" undeclared={_text(call.undeclared)}" if call.undeclared else ""
             )
             self.stdout.write(
                 f"{call.called_at:%Y-%m-%d %H:%M:%S} {call.tool} {call.outcome} "
                 f"results={call.results} {call.seconds:.2f} s "
-                f"{to_text(call.arguments)}{undeclared}"
+                f"{_text(call.arguments)}{undeclared}"
             )

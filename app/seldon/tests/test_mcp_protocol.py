@@ -206,6 +206,14 @@ class PerRequestTests(SimpleTestCase):
                 )
                 self.assert_error(response, 400, protocol.HEADER_MISMATCH)
 
+    def test_older_version_in_meta_must_match_the_header(self) -> None:
+        """A body naming an older version under a header naming another is a
+        mismatch too."""
+        meta = {protocol.VERSION_KEY: "2025-11-25"}
+        response = modern(self.client, "tools/list", meta=meta)
+
+        self.assert_error(response, 400, protocol.HEADER_MISMATCH)
+
     def test_name_header_may_be_base64(self) -> None:
         """An encoded name is decoded before it is compared."""
         coded = base64.b64encode(b"nonesuch").decode()
@@ -274,6 +282,13 @@ class TransportTests(SimpleTestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(response.json()["error"]["code"], code)
                 self.assertNotIn("id", response.json())
+
+    def test_too_large_a_body_is_refused(self) -> None:
+        """A body over Django's limit gets 413."""
+        with override_settings(DATA_UPLOAD_MAX_MEMORY_SIZE=100):
+            response = rpc(self.client, "ping", {"padding": "x" * 200})
+
+        self.assertEqual(response.status_code, 413)
 
     def test_other_content_type_is_refused(self) -> None:
         """A form or plain text, which any web page can send, is not read."""

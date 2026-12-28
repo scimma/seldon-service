@@ -2,10 +2,11 @@
 
 The maintainer reads the records to learn which questions are asked and
 where the tools fail (``manage.py tool_calls``). A call is recorded after it
-was answered, in its own transaction, so a record that cannot be stored
-costs the caller nothing.
+was answered, in its own transaction and with a time limit of its own, so a
+record that cannot be stored costs the caller at most that time.
 """
 
+import json
 import logging
 from datetime import datetime, timedelta
 from typing import Any
@@ -14,6 +15,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from seldon.api.guard import set_statement_timeout
 from seldon.mcp.projection import to_text
 from seldon.mcp.tools import Outcome, Tool
 from seldon.models import ToolCall
@@ -28,6 +30,11 @@ ARGUMENT_MAX_CHARACTERS = 1_000
 
 #: The most names of undeclared arguments kept, and characters of each.
 UNDECLARED_MAX, UNDECLARED_MAX_CHARACTERS = 10, 50
+
+
+#: The longest a record may take to store, in seconds. The caller waits for
+#: it, and so does a worker the site's pages need.
+RECORD_SECONDS = 1.0
 
 
 def record_call(
@@ -46,6 +53,7 @@ def record_call(
     try:
         declared = tool.properties()
         with transaction.atomic():
+            set_statement_timeout(RECORD_SECONDS)
             ToolCall.objects.create(
                 called_at=timezone.now(),
                 tool=tool.name,
@@ -90,9 +98,13 @@ def _kept(value: Any) -> Any:
 
     Returns:
         The value, or the start of its JSON when that is too long or holds
-        text Postgres cannot store.
+        something Postgres cannot store.
     """
     text = to_text(value)
+    try:
+        json.dumps(value, allow_nan=False)
+    except ValueError:
+        return _storable(text[:ARGUMENT_MAX_CHARACTERS])
     storable = "\\u0000" not in text and _storable(text) == text
     if storable and len(text) <= ARGUMENT_MAX_CHARACTERS:
         return value

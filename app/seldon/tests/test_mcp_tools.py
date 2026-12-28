@@ -64,7 +64,12 @@ class ToolTestCase(TestCase):
         self.addCleanup(changed.disable)
 
     def store(
-        self, number: int, scores: list[float], bands: str = "gr", days: int = 3
+        self,
+        number: int,
+        scores: list[float],
+        bands: str = "gr",
+        days: int = 3,
+        sparse: bool = False,
     ) -> None:
         """Store an object with both models' scores and flux forecasts.
 
@@ -74,6 +79,7 @@ class ToolTestCase(TestCase):
                 outcome from it.
             bands: The bands forecast.
             days: How many days the forecasts span; they peak on the second.
+            sparse: Whether the products have the sparse caveat.
         """
         obj = RubinObject.objects.create(dia_object_id=number)
         detection = make_detection(obj, number % 10**9, OBSERVED)
@@ -95,6 +101,7 @@ class ToolTestCase(TestCase):
                     "product",
                     OBSERVED + timedelta(minutes=5),
                     payload=payload,
+                    caveats=("sparse_light_curve",) if sparse else (),
                 )
 
     def call(self, name: str, **arguments: Any) -> dict[str, Any]:
@@ -188,6 +195,19 @@ class LookupTests(ToolTestCase):
         reply = self.client.get(f"{rest.path}?{rest.query}")
         self.assertEqual(len(reply.json()["results"]), 5)
 
+    def test_link_that_covers_only_part_says_so(self) -> None:
+        """Past one REST request's maximum, the note says how many of the
+        others the link covers."""
+        self.limit(mcp_lookup_max_objects=2, api_lookup_max_objects=3)
+        for asked, covers in ((5, False), (6, True)):
+            with self.subTest(asked):
+                found = self.answer(
+                    "get_object_forecasts",
+                    dia_object_ids=[str(n) for n in range(1, asked + 1)],
+                )
+                message = found["shortened"][0]["message"]
+                self.assertEqual("covers the next 3 of them" in message, covers)
+
     def test_numbers_are_refused(self) -> None:
         """A JSON number may have been rounded, so a string is asked for."""
         body = self.refusal("get_object_forecasts", dia_object_ids=[BIG_ID])
@@ -278,6 +298,38 @@ class ClassSearchTests(ToolTestCase):
         self.assertEqual(
             [o["dia_object_id"] for o in reply["lists"][0]["objects"]], ["2", "1"]
         )
+
+    def test_model_and_sparse_filters_are_passed_on(self) -> None:
+        """One model's list can be asked for, sparse light curves included,
+        and the REST request for the rest asks the same."""
+        for number, score in ((1, 0.9), (2, 0.8)):
+            self.store(number, [score, 0.5], sparse=True)
+        model = {
+            "package_name": self.models[0].package_name,
+            "package_version": "2.0.0",
+        }
+        without = self.search(**model)
+        found = self.search(**model, include_sparse=True, limit=1)
+
+        self.assertEqual([r["objects"] for r in without["lists"]], [[]])
+        (ranked,) = found["lists"]
+        self.assertEqual(ranked["model"]["name"], model["package_name"])
+        self.assertEqual([o["dia_object_id"] for o in ranked["objects"]], ["1"])
+        rest = urlsplit(found["shortened"][0]["rest"])
+        (theirs,) = self.client.get(f"{rest.path}?{rest.query}").json()["lists"]
+        self.assertEqual(theirs["model"], ranked["model"])
+        self.assertEqual([o["dia_object_id"] for o in theirs["objects"]], ["2"])
+
+    def test_chat_has_its_own_night_limit(self) -> None:
+        """The chat's longest period is its own setting, not REST's."""
+        self.limit(mcp_max_nights=5, api_max_nights=31)
+        body = self.refusal(
+            "summarize_model_performance",
+            from_night="2026-11-10",
+            to_night="2026-11-16",
+        )
+
+        self.assertEqual(body["param"], "from_night")
 
     def test_arguments_are_checked(self) -> None:
         """Each unusable argument is named; a null counts as not given."""

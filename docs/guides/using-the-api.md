@@ -70,7 +70,7 @@ makes no sense stops the process at startup, naming the variable.
 | `SELDON_MCP_CLASS_SEARCH_DEFAULT` | 10 | The same default in chat. |
 | `SELDON_MCP_CLASS_SEARCH_MAX` | 20 | The same maximum in chat. |
 | `SELDON_API_MAX_NIGHTS` | 31 | Longest night range over REST. |
-| `SELDON_MCP_MAX_NIGHTS` | 31 | Longest night range in chat. |
+| `SELDON_MCP_MAX_NIGHTS` | 31 | Longest night range in chat. Keep it at or below `SELDON_API_MAX_NIGHTS`, or the REST links in chat answers are refused. |
 | `SELDON_MCP_RESULT_MAX_CHARACTERS` | 140000 | Most characters in one chat answer, at least 20000. Claude cuts off at about 150000. |
 | `SELDON_API_PAGE_MAX` | 200 | Largest page of a REST list, at least 100. |
 | `SELDON_HEAVY_REQUEST_LIMIT` | 2 | Class searches, REST lookups of several objects, and chat lookups and performance reports that may run at once. Keep it below `GUNICORN_WORKERS`, so that a worker is left for the pages. |

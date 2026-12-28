@@ -10,7 +10,7 @@ from typing import Any
 from unittest import mock
 
 from django.core.management import call_command
-from django.db import DatabaseError
+from django.db import DatabaseError, connection
 from django.forms.models import model_to_dict
 from django.http import HttpResponse
 from django.test import TestCase, override_settings
@@ -91,6 +91,35 @@ class RecordTests(TestCase):
         self.assertEqual(odd.undeclared, ["x?"])
         self.assertIn("b?", odd.arguments["class"])
 
+    def test_numbers_that_are_not_json_are_kept_as_text(self) -> None:
+        """NaN and an endless number, which Python reads but Postgres
+        refuses, do not lose the record."""
+        self.call("find_top_objects_for_class", limit=float("nan"))
+        self.call("find_top_objects_for_class", limit=float("inf"))
+
+        self.assertEqual(
+            [r.arguments for r in ToolCall.objects.order_by("pk")],
+            [{"limit": "NaN"}, {"limit": "Infinity"}],
+        )
+
+    def test_a_blocked_record_gives_up(self) -> None:
+        """An insert that waits is ended by its own time limit, and the
+        answer is given."""
+
+        def wait(**fields: Any) -> None:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_sleep(5)")
+
+        with (
+            mock.patch("seldon.mcp.records.RECORD_SECONDS", 0.05),
+            mock.patch.object(ToolCall.objects, "create", side_effect=wait),
+            self.assertLogs("seldon.mcp", "ERROR") as logs,
+        ):
+            response = self.call("describe_seldon")
+
+        self.assertIs(response.json()["result"]["isError"], False)
+        self.assertIn("statement timeout", logs.output[0])
+
     def test_failed_record_does_not_fail_the_call(self) -> None:
         """The answer is given and the failure logged."""
         with (
@@ -147,13 +176,14 @@ class KeptCallTests(TestCase):
 
     def test_command_counts_and_lists(self) -> None:
         """Calls of the period are counted by tool and outcome, and the
-        newest are listed with their arguments."""
+        newest are listed with their arguments, control characters
+        escaped."""
         self.store(timedelta(days=40))
         self.store(timedelta(days=2), outcome="busy")
         self.store(
             timedelta(days=1),
             tool="find_top_objects_for_class",
-            arguments={"class": "SNIIn"},
+            arguments={"class": "SNIIn\x9b2J"},
             results=20,
         )
         out = StringIO()
@@ -163,4 +193,4 @@ class KeptCallTests(TestCase):
         self.assertEqual(lines[0], "2 calls in the last 30 days")
         self.assertRegex(lines[1], r"describe_seldon +busy +1 ")
         self.assertEqual(len(lines), 4)
-        self.assertIn('results=20 0.50 s {"class":"SNIIn"}', lines[3])
+        self.assertIn('results=20 0.50 s {"class":"SNIIn\\u009b2J"}', lines[3])

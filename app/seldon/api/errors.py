@@ -49,8 +49,8 @@ ERROR_CODES = {
     "busy": ErrorCode(
         503,
         True,
-        "As many class searches and lookups of several objects are running as "
-        "the service allows at once; retry after the time given.",
+        "As many class searches, lookups and chat reports are running as the "
+        "service allows at once; retry after the time given.",
     ),
     "service_unavailable": ErrorCode(
         503,

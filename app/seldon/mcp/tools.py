@@ -274,13 +274,19 @@ def _get_object_forecasts(arguments: Arguments) -> Outcome:
     body["results"] = shorten_forecasts(body["results"])
     body["shortened"] = []
     if len(inputs) > len(asked):
+        linked = limits.api_lookup_max_objects
+        part = (
+            f", which covers the next {linked} of them"
+            if len(inputs) - len(asked) > linked
+            else ""
+        )
         body["shortened"].append(
             left_out(
                 "results",
                 len(asked),
                 len(inputs),
                 f"A chat lookup answers the first {len(asked)} objects. Call "
-                "again with the others, or use the REST request.",
+                f"again with the others, or use the REST request{part}.",
                 _lookup_url(inputs[len(asked) :]),
             )
         )

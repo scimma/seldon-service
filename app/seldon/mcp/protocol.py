@@ -31,7 +31,6 @@ PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
-INTERNAL_ERROR = -32603
 HEADER_MISMATCH = -32020
 UNSUPPORTED_VERSION = -32022
 
@@ -163,6 +162,8 @@ def check_version(message: Message, headers: Mapping[str, str]) -> bool:
         if header not in SUPPORTED_VERSIONS:
             raise _unsupported(header)
     if named in HANDSHAKE_VERSIONS:
+        if header not in (None, named):
+            raise _mismatch(VERSION_HEADER, header, named)
         return False
 
     if not isinstance(named, str):
