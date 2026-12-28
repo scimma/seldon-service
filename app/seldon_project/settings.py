@@ -1,7 +1,7 @@
 """Django settings for the SELDON service.
 
-Framework settings, plus the read API's request budget, which the API's
-guard reads per request. The service's other settings are
+Framework settings, plus the read API's request budget and limits, which are
+read per request. The service's other settings are
 ``SELDON_``-prefixed pydantic settings under ``seldon.config``.
 """
 
@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
+
+from seldon.config.api import load_api_settings
 
 
 def resolve_app_version() -> str:
@@ -167,3 +169,6 @@ def resolve_api_budget() -> float:
 
 
 API_REQUEST_BUDGET_SECONDS = resolve_api_budget()
+
+# The API's and the chat tools' caps, each a SELDON_ variable.
+API_LIMITS = load_api_settings()

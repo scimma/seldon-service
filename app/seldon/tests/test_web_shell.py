@@ -170,14 +170,14 @@ class HeaderFooterTests(TestCase):
             self.assertNotIn('class="preview-marker"', self.page())
 
     def test_header_has_no_api_note_and_footer_links_the_api(self) -> None:
-        """The old header note about the unstable API is gone; the footer
-        links the API's object list and says the API is unstable."""
+        """The old header note about the API is gone; the footer links the
+        API's object list and says the API is a preview."""
         html = self.page()
 
         self.assertNotIn("Data from the unstable API", html)
         footer = html[html.index("<footer") :]
         self.assertIn('href="/api/v0/objects"', footer)
-        self.assertIn("unstable", footer)
+        self.assertIn("preview", footer)
 
     def test_footer_support_issues_and_version(self) -> None:
         """The footer offers a support email with a body asking who is

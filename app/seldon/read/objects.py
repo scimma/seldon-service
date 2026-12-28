@@ -34,6 +34,8 @@ from seldon.read import (
     settled_outcome,
     to_light_curve_unit,
 )
+from seldon.read.caveats import describe_caveats
+from seldon.read.labels import UNCALIBRATED, alert_input, model_label
 
 
 def predicted_class(probabilities: dict[str, float] | None) -> str | None:
@@ -115,7 +117,19 @@ def flux_series(product: Product) -> dict[str, Any] | None:
     }
 
 
-def _detail_fields(claim: OutcomeClaim) -> dict[str, Any]:
+def _marked(event: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Mark a qualifying event's broker scores as uncalibrated.
+
+    Args:
+        event: The event, which names the broker, or ``None``.
+
+    Returns:
+        The event with its calibration mark, or ``None``.
+    """
+    return None if event is None else {**event, "calibration": UNCALIBRATED}
+
+
+def _detail_fields(claim: OutcomeClaim, common: dict[str, Any]) -> dict[str, Any]:
     """Describe what an object page shows of an outcome beyond the report.
 
     The flux series itself is left empty: ``object_detail`` fills it in for
@@ -124,26 +138,35 @@ def _detail_fields(claim: OutcomeClaim) -> dict[str, Any]:
     Args:
         claim: The claim, with its deployment and outcome loaded and its
             class ``probabilities`` annotated.
+        common: The detection's fields, with the brokers that delivered it.
 
     Returns:
-        The deployment label, whether the outcome has a flux series, the
-        class probabilities of a class-probabilities product (``None``
-        otherwise), and the caveats with their details.
+        The deployment label, the model and its input, whether the outcome
+        has a flux series, the class probabilities of a class-probabilities
+        product with their calibration mark (``None`` and no mark
+        otherwise), and the caveats with a message each in place of the
+        report's codes.
     """
     outcome = settled_outcome(claim)
     fields: dict[str, Any] = {
         "deployment": deployment_label(
             claim.deployment.package_name, claim.deployment.package_version
         ),
+        "model": model_label(
+            claim.deployment.package_name, claim.deployment.package_version
+        ),
+        "input": alert_input(common["dia_source_id"], common["brokers"]),
         "has_flux_series": False,
         "flux_series": None,
         "probabilities": None,
-        "caveat_details": [],
+        "caveats": [],
     }
     if isinstance(outcome, Product):
         fields["has_flux_series"] = outcome.output_kind == OutputKind.FLUX_SERIES
         fields["probabilities"] = claim.probabilities
-        fields["caveat_details"] = outcome.caveats
+        if claim.probabilities is not None:
+            fields["calibration"] = UNCALIBRATED
+        fields["caveats"] = describe_caveats(outcome.caveats)
     return fields
 
 
@@ -226,7 +249,9 @@ def _object_records(
         for claim in settled:
             record = {**common, **outcome_fields(claim), "qualifying_event": event}
             if detailed:
-                record.update(_detail_fields(claim))
+                record.update(
+                    _detail_fields(claim, common), qualifying_event=_marked(event)
+                )
             outcome = settled_outcome(claim)
             records.append(
                 (record, outcome.pk if isinstance(outcome, Product) else None)
@@ -340,7 +365,7 @@ def object_detail(dia_object_id: int) -> dict[str, Any] | None:
     ]
     return {
         "dia_object_id": rubin_object.dia_object_id,
-        "qualifying_event": _qualifying_event(rubin_object),
+        "qualifying_event": _marked(_qualifying_event(rubin_object)),
         "light_curve": object_light_curve(rubin_object.dia_object_id),
         "series": series,
         "unresolved_detections": unresolved,
@@ -367,8 +392,8 @@ def forecast_grid(
         head: The head's name.
 
     Returns:
-        The forecast's identifiers, its deployment label, and its flux
-        series (see ``flux_series``); ``None`` when the object has no such
+        The forecast's identifiers, its deployment label, model, input and
+        caveats, and its flux series (see ``flux_series``); ``None`` when the object has no such
         detection, or the deployment head no flux forecast for it.
     """
     claim = (
@@ -394,6 +419,14 @@ def forecast_grid(
         "package_version": package_version,
         "head": head,
         "deployment": deployment_label(package_name, package_version),
+        "model": model_label(package_name, package_version),
+        "input": alert_input(
+            dia_source_id,
+            Delivery.objects.filter(detection_id=claim.detection_id).values_list(
+                "broker", flat=True
+            ),
+        ),
+        "caveats": describe_caveats(claim.product.caveats),
         "flux_series": flux_series(claim.product),
     }
 

@@ -5,8 +5,10 @@ dictionary as JSON. Night ranges are given as ``from_night`` and
 ``to_night`` (``YYYY-MM-DD``, inclusive, nights named as the read module
 names them); a missing ``to_night`` is the current night and a missing
 ``from_night`` reaches back the endpoint's default number of nights. A
-range may span at most 31 nights. Lists page with ``limit`` (at most 200;
-larger values are lowered to 200) and ``offset``, and report their total.
+range may span at most ``settings.API_LIMITS.api_max_nights`` nights, and a
+default longer than that is shortened to it. Lists page with ``limit`` (at
+most ``api_page_max``; a larger one is refused) and ``offset``, and report
+their total.
 
 An object's detail carries the flux grid of only each deployment head's
 newest flux forecast. Any other is read from
@@ -18,10 +20,12 @@ three required.
 import re
 from datetime import date, timedelta
 
+from django.conf import settings
 from django.http import HttpRequest, HttpResponse
 from django.utils import timezone
 
-from seldon.api.guard import ApiError, api_endpoint, api_response
+from seldon.api.errors import ApiError
+from seldon.api.guard import api_endpoint, api_response
 from seldon.models import night_of
 from seldon.read.comparison import stored_comparison
 from seldon.read.nights import nightly_summary
@@ -41,12 +45,8 @@ COMPARISON_NIGHTS = 30
 #: Nights the nightly summary covers by default: the last 14.
 SUMMARY_NIGHTS = 14
 
-#: The longest night range a request may ask for.
-MAX_NIGHTS = 31
-
-#: The default and largest page size of a list.
+#: The default page size of a list.
 DEFAULT_LIMIT = 50
-MAX_LIMIT = 200
 
 #: The largest value a Rubin identifier can take (a signed 64-bit integer).
 MAX_IDENTIFIER = 2**63 - 1
@@ -64,7 +64,7 @@ def _invalid(name: str, expected: str) -> ApiError:
     Returns:
         The ``invalid_parameter`` error.
     """
-    return ApiError("invalid_parameter", f"{name} must be {expected}.")
+    return ApiError("invalid_parameter", f"{name} must be {expected}.", params=[name])
 
 
 def _identifier(value: str, name: str) -> int:
@@ -131,32 +131,30 @@ def _night_range(request: HttpRequest, default_nights: int) -> tuple[date, date]
     Args:
         request: The request.
         default_nights: How many nights back a missing ``from_night`` reaches,
-            counting the last night.
+            counting the last night; never more than a range may span.
 
     Returns:
         The first and last night, inclusive.
 
     Raises:
-        ApiError: ``invalid_parameter`` for an unreadable or reversed range,
-            ``range_too_large`` for one over 31 nights.
+        ApiError: ``invalid_parameter`` for an unreadable, reversed or too
+            long range.
     """
+    most = settings.API_LIMITS.api_max_nights
     given_to = request.GET.get("to_night")
     to_night = (
         night_of(timezone.now()) if given_to is None else _night(given_to, "to_night")
     )
     given_from = request.GET.get("from_night")
     from_night = (
-        to_night - timedelta(days=default_nights - 1)
+        to_night - timedelta(days=min(default_nights, most) - 1)
         if given_from is None
         else _night(given_from, "from_night")
     )
     if from_night > to_night:
         raise _invalid("from_night", "on or before to_night")
-    if (to_night - from_night).days + 1 > MAX_NIGHTS:
-        raise ApiError(
-            "range_too_large",
-            f"A night range may span at most {MAX_NIGHTS} nights.",
-        )
+    if (to_night - from_night).days + 1 > most:
+        raise _invalid("from_night", f"among the {most} nights that end with to_night")
     return from_night, to_night
 
 
@@ -189,16 +187,20 @@ def _paging(request: HttpRequest) -> tuple[int, int]:
         request: The request.
 
     Returns:
-        The page size, lowered to at most 200, and the offset.
+        The page size and the offset.
 
     Raises:
-        ApiError: If either is not a non-negative integer.
+        ApiError: If either is not a non-negative integer, or the page is
+            over the largest allowed.
     """
-    limit = min(_count(request, "limit", DEFAULT_LIMIT), MAX_LIMIT)
+    limit = _count(request, "limit", DEFAULT_LIMIT)
+    most = settings.API_LIMITS.api_page_max
+    if limit > most:
+        raise _invalid("limit", f"at most {most}")
     return limit, _count(request, "offset", 0)
 
 
-@api_endpoint
+@api_endpoint(("dia_object_id", "from_night", "to_night", "limit", "offset"))
 def objects(request: HttpRequest) -> HttpResponse:
     """List recently forecast objects, or find one by ``diaObjectId``.
 
@@ -221,7 +223,7 @@ def objects(request: HttpRequest) -> HttpResponse:
     return api_response(recent_objects(from_night, to_night, limit, offset))
 
 
-@api_endpoint
+@api_endpoint()
 def object_page(request: HttpRequest, dia_object_id: str) -> HttpResponse:
     """Give one object's light curve and labeled outcomes.
 
@@ -233,19 +235,18 @@ def object_page(request: HttpRequest, dia_object_id: str) -> HttpResponse:
         The object's detail.
 
     Raises:
-        ApiError: ``object_not_found`` (404) if it was never received.
+        ApiError: ``not_found`` (404) if it was never received.
     """
     found = object_detail(_identifier(dia_object_id, "dia_object_id"))
     if found is None:
         raise ApiError(
-            "object_not_found",
+            "not_found",
             f"No object with diaObjectId {dia_object_id} has been received.",
-            status=404,
         )
     return api_response(found)
 
 
-@api_endpoint
+@api_endpoint(("package_name", "package_version", "head"))
 def forecast(
     request: HttpRequest, dia_object_id: str, dia_source_id: str
 ) -> HttpResponse:
@@ -259,12 +260,14 @@ def forecast(
             path.
 
     Returns:
-        The forecast's identifiers and flux series.
+        The forecast's identifiers, flux series and caveats. The route
+        always answers from one model, so the model and its input are in
+        the provenance.
 
     Raises:
         ApiError: ``invalid_parameter`` (400) for an unreadable id or a
-            missing name, ``forecast_not_found`` (404) when there is no
-            such flux forecast.
+            missing name, ``not_found`` (404) when there is no such flux
+            forecast.
     """
     object_id = _identifier(dia_object_id, "dia_object_id")
     source_id = _identifier(dia_source_id, "dia_source_id")
@@ -277,15 +280,16 @@ def forecast(
     )
     if found is None:
         raise ApiError(
-            "forecast_not_found",
+            "not_found",
             f"Object {dia_object_id} has no flux forecast for diaSourceId "
             f"{dia_source_id} from that deployment head.",
-            status=404,
         )
-    return api_response(found)
+    return api_response(
+        found, provenance={name: found.pop(name) for name in ("model", "input")}
+    )
 
 
-@api_endpoint
+@api_endpoint(("from_night", "to_night", "limit", "offset"))
 def comparison(request: HttpRequest) -> HttpResponse:
     """Compare later measurements with the flux forecasts made before them.
 
@@ -315,7 +319,7 @@ def comparison(request: HttpRequest) -> HttpResponse:
     )
 
 
-@api_endpoint
+@api_endpoint(("from_night", "to_night"))
 def nights(request: HttpRequest) -> HttpResponse:
     """Summarize intake and forecasting per night (the last 14 by default).
 
@@ -329,7 +333,7 @@ def nights(request: HttpRequest) -> HttpResponse:
     return api_response(nightly_summary(from_night, to_night))
 
 
-@api_endpoint
+@api_endpoint()
 def night(request: HttpRequest, night_name: str) -> HttpResponse:
     """Summarize intake and forecasting for one night.
 
@@ -352,7 +356,7 @@ def night(request: HttpRequest, night_name: str) -> HttpResponse:
     )
 
 
-@api_endpoint
+@api_endpoint(None)
 def not_found(request: HttpRequest, path: str) -> HttpResponse:
     """Answer a path under the API that names no endpoint.
 
@@ -363,4 +367,4 @@ def not_found(request: HttpRequest, path: str) -> HttpResponse:
     Raises:
         ApiError: ``not_found`` (404), always.
     """
-    raise ApiError("not_found", "No API endpoint at this path.", status=404)
+    raise ApiError("not_found", "No API endpoint at this path.")

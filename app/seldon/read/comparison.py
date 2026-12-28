@@ -31,6 +31,7 @@ from seldon.models import (
     ModelDeployment,
 )
 from seldon.read import FLUX_UNIT, deployment_label, iso, mjd_to_utc
+from seldon.read.labels import alert_input, model_label
 
 COMPARISON_DEFINITION = (
     "Each measurement observed after the last point of a flux forecast's "
@@ -77,7 +78,8 @@ def stored_comparison(
         offset: How many rows to skip.
 
     Returns:
-        The definition, the note on what the sample leaves out, the range,
+        The definition, the note on what the sample leaves out (also given
+        as a caveat), the range,
         the flux unit, when the comparison was last updated and whether it is
         still being built, the total number of compared measurements, one
         page of rows (largest absolute residual first, then in the order they
@@ -99,6 +101,9 @@ def stored_comparison(
     result: dict[str, Any] = {
         "definition": COMPARISON_DEFINITION,
         "note": SAMPLE_NOTE,
+        "caveats": [
+            {"code": "later_detections_only", "message": SAMPLE_NOTE, "detail": {}}
+        ],
         "from_night": None if from_night is None else from_night.isoformat(),
         "to_night": None if to_night is None else to_night.isoformat(),
         "flux_unit": FLUX_UNIT,
@@ -174,14 +179,15 @@ class _Median(models.Aggregate):
     output_field = models.FloatField()
 
 
-def _deployment(deployment: ModelDeployment) -> dict[str, str]:
+def _deployment(deployment: ModelDeployment) -> dict[str, Any]:
     """Name a compared deployment as the API gives it.
 
     Args:
         deployment: The deployment.
 
     Returns:
-        Its label, package name and package version.
+        Its label, package name and package version, and the model and
+        input members of the response contract.
     """
     return {
         "deployment": deployment_label(
@@ -189,6 +195,8 @@ def _deployment(deployment: ModelDeployment) -> dict[str, str]:
         ),
         "package_name": deployment.package_name,
         "package_version": deployment.package_version,
+        "model": model_label(deployment.package_name, deployment.package_version),
+        "input": alert_input(),
     }
 
 
@@ -196,7 +204,7 @@ def _head_to_head(
     in_range: models.Q,
     older: int,
     newer: int,
-    labels: dict[int, dict[str, str]],
+    labels: dict[int, dict[str, Any]],
     bands: set[str],
 ) -> dict[str, Any]:
     """Compare the two models on their shared measurements, per band.
@@ -346,6 +354,7 @@ def _row(row: ComparisonRow) -> dict[str, Any]:
         "observed_flux": row.observed_flux,
         "observed_flux_err": row.observed_flux_err,
         **_deployment(row.deployment),
+        "input": alert_input(row.forecast_dia_source_id),
         "head": row.head,
         "forecast_dia_source_id": row.forecast_dia_source_id,
         "forecast_flux": row.forecast_flux,

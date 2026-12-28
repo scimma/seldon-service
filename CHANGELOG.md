@@ -8,6 +8,36 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** the REST API follows version 1.1 of the SCiMMA Agent Response
+  Contract (https://github.com/scimma/agent-response-contract).
+  - An error body is flat: `code`, `message` and `retryable`, with `param` or
+    `params` naming what was wrong and `retry_after_seconds` equal to the
+    `Retry-After` header. It used to nest `code` and `message` under `error`.
+  - `object_not_found` and `forecast_not_found` are now `not_found`, and
+    `range_too_large` is `invalid_parameter` naming `from_night`.
+  - An unknown query parameter is refused with `unsupported_parameter`
+    instead of ignored, and a `limit` over the maximum is refused instead of
+    lowered.
+  - `api_status` is `preview` instead of `unstable`.
+  - An outcome's `caveats` are objects with `code`, `message` and `detail`;
+    `caveat_details` is gone.
+- Every successful response carries `provenance` and `caveats`. Each model
+  result names its `model` and `input`, and class probabilities and broker
+  scores are marked `uncalibrated`.
+
+### Added
+
+- The API's caps are settings (`SELDON_API_MAX_NIGHTS`,
+  `SELDON_API_PAGE_MAX` and others in `env/.env.default`), so a deployment
+  can change them without a release.
+
+### Deployment
+
+- The web server needs `SELDON_PUBLIC_BASE_URL`, the address it is reached
+  at, and does not start without it. No other workload needs it.
+
 ## [0.8.1] - 2026-12-26
 
 ### Fixed

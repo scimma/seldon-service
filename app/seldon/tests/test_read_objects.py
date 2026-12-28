@@ -179,7 +179,9 @@ class ObjectDetailTests(TestCase):
         for got, want in zip(scaled["flux"] + scaled["flux_err"], [1e4, 2e4, 1e3, 2e3]):
             self.assertAlmostEqual(got, want, places=6)
         self.assertEqual(scaled["payload_zero_point"], 26.4)
-        self.assertEqual(products["2.0.0"]["caveats"], ["sparse_light_curve"])
+        (caveat,) = products["2.0.0"]["caveats"]
+        self.assertEqual(caveat["code"], "sparse_light_curve")
+        self.assertTrue(caveat["message"])
 
     def test_class_probabilities_are_returned(self) -> None:
         """The classification product carries its probabilities."""
@@ -188,6 +190,49 @@ class ObjectDetailTests(TestCase):
         self.assertEqual(classes["probabilities"], {"SNIa": 0.8, "SNII": 0.2})
         self.assertEqual(classes["predicted_class"], "SNIa")
         self.assertIsNone(classes["flux_series"])
+
+    def test_probabilities_are_marked_uncalibrated_beside_the_map(self) -> None:
+        """The mark is a member of the outcome, not a class; an outcome
+        without probabilities has none."""
+        for outcome in self.outcomes():
+            with self.subTest(outcome=outcome["dia_source_id"], head=outcome["head"]):
+                if outcome["head"] == CLASSES:
+                    self.assertEqual(outcome["calibration"], "uncalibrated")
+                    self.assertNotIn("calibration", outcome["probabilities"])
+                else:
+                    self.assertNotIn("calibration", outcome)
+
+    def test_each_outcome_names_its_model_and_input(self) -> None:
+        """Products, refusals and failures alike say which model release
+        ran, on which detection's alert, and who delivered it."""
+        for outcome in self.outcomes():
+            with self.subTest(outcome=outcome["dia_source_id"], head=outcome["head"]):
+                self.assertEqual(
+                    outcome["model"],
+                    {"name": REFERENCE, "version": outcome["package_version"]},
+                )
+                self.assertEqual(
+                    outcome["input"],
+                    {
+                        "source": "alert_stream",
+                        "detection_id": outcome["dia_source_id"],
+                        "brokers": ["fink"],
+                    },
+                )
+
+    def test_broker_scores_are_marked_and_name_their_broker(self) -> None:
+        """The qualifying event carries the mark beside its scores; an
+        object that has not qualified has no event."""
+        self.assertIsNone(object_detail(3003)["qualifying_event"])
+        self.obj.qualifying_detection = self.obj.detections.get(dia_source_id=31)
+        self.obj.qualifying_broker = "lasair"
+        self.obj.qualifying_sn_like_score = 1.0
+        self.obj.save()
+
+        event = object_detail(3003)["qualifying_event"]
+
+        self.assertEqual((event["broker"], event["sn_like_score"]), ("lasair", 1.0))
+        self.assertEqual(event["calibration"], "uncalibrated")
 
     def test_grid_of_the_newest_flux_forecast_survives_a_later_failure(
         self,

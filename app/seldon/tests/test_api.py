@@ -15,6 +15,7 @@ from django.test import TestCase, override_settings
 
 from seldon.api.guard import run_guarded
 from seldon.comparison.refresh import refresh_all
+from seldon.config.api import ApiSettings
 from seldon.models import (
     IntakeLagCount,
     LightCurvePoint,
@@ -41,6 +42,9 @@ from seldon.tests.test_read_objects import FLUX_PAYLOAD
 
 #: A real-sized ``diaObjectId``, above what a JavaScript number holds exactly.
 BIG_ID = 170019696011640884
+
+#: The members every response carries, whatever its route.
+ENVELOPE = ("api_status", "provenance", "caveats")
 
 #: The night the fixtures' outcomes were stored on.
 N13 = date(2026, 11, 13)
@@ -107,14 +111,14 @@ class ObjectEndpointTests(ApiTestCase):
 
     def test_known_object_gives_light_curve_and_labeled_outcomes(self) -> None:
         """The detail carries the light curve, one series per deployment
-        head labeled with its release, and the unstable label; identifiers
+        head labeled with its release, and the preview label; identifiers
         come as decimal strings."""
         response = get(self.client, f"objects/{BIG_ID}")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Content-Type"], "application/json")
         body = response.json()
-        self.assertEqual(body["api_status"], "unstable")
+        self.assertEqual(body["api_status"], "preview")
         self.assertEqual(body["dia_object_id"], str(BIG_ID))
         self.assertEqual(
             [(p["observed_mjd"], p["flux"]) for p in body["light_curve"]["points"]],
@@ -130,24 +134,24 @@ class ObjectEndpointTests(ApiTestCase):
             [("11", "product"), ("12", "refusal")],
         )
         self.assertEqual(flux_outcomes[0]["flux_series"]["flux"], [100.0, 200.0])
+        self.assertEqual(flux_outcomes[0]["input"]["detection_id"], "11")
+        self.assertNotIn("model", body["provenance"])
+        self.assertNotIn("input", body["provenance"])
 
     def test_unknown_object_is_not_found(self) -> None:
-        """An object never received gives 404 ``object_not_found``."""
+        """An object never received gives 404 ``not_found``."""
         response = get(self.client, "objects/999")
 
         self.assertEqual(response.status_code, 404)
-        self.assertEqual(
-            response.json()["error"]["code"],
-            "object_not_found",
-        )
-        self.assertEqual(response.json()["api_status"], "unstable")
+        self.assertEqual(response.json()["code"], "not_found")
+        self.assertEqual(response.json()["api_status"], "preview")
 
     def test_object_id_that_is_not_a_number_is_a_bad_parameter(self) -> None:
         """A path id that is not a decimal integer gives 400."""
         response = get(self.client, "objects/abc")
 
         self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json()["error"]["code"], "invalid_parameter")
+        self.assertEqual(response.json()["code"], "invalid_parameter")
 
     def test_recent_list_pages_with_a_total(self) -> None:
         """The list over the night of 13 November finds the one object
@@ -160,24 +164,38 @@ class ObjectEndpointTests(ApiTestCase):
             limit="1",
         ).json()
 
-        self.assertEqual(body["api_status"], "unstable")
+        self.assertEqual(body["api_status"], "preview")
         self.assertEqual((body["limit"], body["offset"], body["total"]), (1, 0, 1))
         self.assertEqual(
             [o["dia_object_id"] for o in body["objects"]],
             [str(BIG_ID)],
         )
 
-    def test_limit_over_200_is_lowered_to_200(self) -> None:
-        """``limit=1000`` is served as a page of 200."""
-        body = get(
-            self.client,
-            "objects",
-            from_night="2026-11-13",
-            to_night="2026-11-13",
-            limit="1000",
-        ).json()
+    def test_limit_over_the_maximum_is_refused_by_name(self) -> None:
+        """``limit=201`` is refused, naming the parameter and the largest
+        page, rather than lowered; 200 is served."""
+        nights = {"from_night": "2026-11-13", "to_night": "2026-11-13"}
 
-        self.assertEqual(body["limit"], 200)
+        refused = get(self.client, "objects", limit="201", **nights)
+        served = get(self.client, "objects", limit="200", **nights)
+
+        self.assertEqual(refused.status_code, 400)
+        body = refused.json()
+        self.assertEqual((body["code"], body["param"]), ("invalid_parameter", "limit"))
+        self.assertIn("200", body["message"])
+        self.assertEqual(served.json()["limit"], 200)
+
+    @override_settings(API_LIMITS=ApiSettings(api_page_max=120))
+    def test_largest_page_follows_the_setting(self) -> None:
+        """With the maximum set to 120, 120 is served and 121 refused."""
+        nights = {"from_night": "2026-11-13", "to_night": "2026-11-13"}
+
+        self.assertEqual(
+            get(self.client, "objects", limit="120", **nights).status_code, 200
+        )
+        refused = get(self.client, "objects", limit="121", **nights)
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("120", refused.json()["message"])
 
     def test_default_list_covers_the_last_three_nights(self) -> None:
         """At 08:00 UTC on 16 November the current night is 15 November,
@@ -283,13 +301,13 @@ class ForecastEndpointTests(ApiTestCase):
         )
 
     def assert_not_found(self, response: HttpResponse) -> None:
-        """Check a response is 404 ``forecast_not_found``.
+        """Check a response is 404 ``not_found``.
 
         Args:
             response: The response.
         """
         self.assertEqual(response.status_code, 404)
-        self.assertEqual(response.json()["error"]["code"], "forecast_not_found")
+        self.assertEqual(response.json()["code"], "not_found")
 
     def test_grid_matches_the_one_the_object_response_sends(self) -> None:
         """The newest forecast's grid on its own equals the grid the object
@@ -301,7 +319,7 @@ class ForecastEndpointTests(ApiTestCase):
 
         self.assertEqual(response.status_code, 200)
         body = response.json()
-        self.assertEqual(body["api_status"], "unstable")
+        self.assertEqual(body["api_status"], "preview")
         self.assertEqual(body["flux_series"], sent)
         self.assertEqual(
             (body["dia_object_id"], body["dia_source_id"], body["head"]),
@@ -311,6 +329,14 @@ class ForecastEndpointTests(ApiTestCase):
             (body["package_name"], body["package_version"], body["deployment"]),
             (REFERENCE, "1.0.0", f"{REFERENCE} 1.0.0"),
         )
+        self.assertEqual(
+            body["provenance"]["model"], {"name": REFERENCE, "version": "1.0.0"}
+        )
+        self.assertEqual(
+            body["provenance"]["input"],
+            {"source": "alert_stream", "detection_id": "11", "brokers": ["fink"]},
+        )
+        self.assertNotIn("model", body)
 
     def test_older_forecast_gives_its_own_grid(self) -> None:
         """The first detection's forecast, which the object response does
@@ -360,9 +386,8 @@ class ForecastEndpointTests(ApiTestCase):
                     response = get(self.client, path, **query)
 
                     self.assertEqual(response.status_code, 400)
-                    self.assertEqual(
-                        response.json()["error"]["code"], "invalid_parameter"
-                    )
+                    self.assertEqual(response.json()["code"], "invalid_parameter")
+                    self.assertEqual(response.json()["param"], name)
 
     def test_identifier_that_is_not_a_number_is_a_bad_parameter(self) -> None:
         """Both path ids must be decimal integers."""
@@ -371,7 +396,7 @@ class ForecastEndpointTests(ApiTestCase):
                 response = self.forecast(object_id, source_id)
 
                 self.assertEqual(response.status_code, 400)
-                self.assertEqual(response.json()["error"]["code"], "invalid_parameter")
+                self.assertEqual(response.json()["code"], "invalid_parameter")
 
 
 class NightEndpointTests(ApiTestCase):
@@ -399,7 +424,7 @@ class NightEndpointTests(ApiTestCase):
             {
                 k: v
                 for k, v in single.items()
-                if k not in ("api_status", "definition", "checked_at")
+                if k not in ENVELOPE + ("definition", "checked_at")
             },
             listed,
         )
@@ -431,7 +456,11 @@ class NightEndpointTests(ApiTestCase):
         )
 
         self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json()["error"]["code"], "range_too_large")
+        body = response.json()
+        self.assertEqual(
+            (body["code"], body["param"]), ("invalid_parameter", "from_night")
+        )
+        self.assertIn("31", body["message"])
 
     def test_thirty_one_nights_are_allowed(self) -> None:
         """1 to 31 October is exactly the largest range."""
@@ -465,7 +494,7 @@ class NightEndpointTests(ApiTestCase):
             with self.subTest(path=path, params=params):
                 response = get(self.client, path, **params)
                 self.assertEqual(response.status_code, 400)
-                self.assertEqual(response.json()["error"]["code"], "invalid_parameter")
+                self.assertEqual(response.json()["code"], "invalid_parameter")
 
 
 class ComparisonEndpointTests(TestCase):
@@ -500,12 +529,18 @@ class ComparisonEndpointTests(TestCase):
             limit="1",
         ).json()
 
-        self.assertEqual(body["api_status"], "unstable")
+        self.assertEqual(body["api_status"], "preview")
         self.assertEqual(body["total"], 2)
         (row,) = body["rows"]
         self.assertEqual(row["dia_object_id"], "9009")
         self.assertAlmostEqual(row["residual"], 3.0)
+        self.assertEqual(row["model"], {"name": REFERENCE, "version": "1.0.0"})
+        self.assertEqual(row["input"], {"source": "alert_stream", "detection_id": "91"})
+        (caveat,) = body["caveats"]
+        self.assertEqual(caveat["code"], "later_detections_only")
         (model,) = body["models"]
+        self.assertEqual(model["model"], {"name": REFERENCE, "version": "1.0.0"})
+        self.assertEqual(model["input"], {"source": "alert_stream"})
         (histogram,) = model["histograms"]
         self.assertEqual(histogram["band"], "g")
         self.assertEqual(histogram["count"], 2)
@@ -521,6 +556,20 @@ class ComparisonEndpointTests(TestCase):
 
         self.assertEqual(
             (body["from_night"], body["to_night"]), ("2026-10-17", "2026-11-15")
+        )
+
+    @override_settings(API_LIMITS=ApiSettings(api_max_nights=10))
+    def test_default_period_never_exceeds_the_longest_allowed(self) -> None:
+        """With periods limited to 10 nights, the 30-night default becomes
+        10 nights, 6 to 15 November, instead of being refused."""
+        with mock.patch(
+            "seldon.api.views.timezone.now",
+            return_value=datetime(2026, 11, 16, 8, tzinfo=UTC),
+        ):
+            body = get(self.client, "comparison").json()
+
+        self.assertEqual(
+            (body["from_night"], body["to_night"]), ("2026-11-06", "2026-11-15")
         )
 
     def test_response_says_when_it_was_last_updated(self) -> None:
@@ -621,8 +670,8 @@ class GuardTests(ApiTestCase):
         self.assertEqual(response.status_code, 405)
         self.assertEqual(response["Allow"], "GET, HEAD")
         body = response.json()
-        self.assertEqual(body["api_status"], "unstable")
-        self.assertEqual(body["error"]["code"], "method_not_allowed")
+        self.assertEqual(body["api_status"], "preview")
+        self.assertEqual(body["code"], "method_not_allowed")
 
     def test_write_inside_the_guard_fails(self) -> None:
         """The guard's transaction is read-only, so Postgres refuses an
@@ -645,7 +694,7 @@ class GuardTests(ApiTestCase):
             response = get(self.client, "nights")
 
         self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json()["error"]["code"], "query_too_expensive")
+        self.assertEqual(response.json()["code"], "query_too_expensive")
 
     def test_unreachable_database_gives_503(self) -> None:
         """When the database cannot be reached the API gives 503
@@ -660,12 +709,93 @@ class GuardTests(ApiTestCase):
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response["Retry-After"], "30")
         body = response.json()
-        self.assertEqual(body["error"]["code"], "service_unavailable")
-        self.assertNotIn("connection refused", body["error"]["message"])
+        self.assertEqual(body["retry_after_seconds"], 30)
+        self.assertIs(body["retryable"], True)
+        self.assertEqual(body["code"], "service_unavailable")
+        self.assertNotIn("connection refused", body["message"])
 
     def test_unknown_path_is_not_found_in_the_error_shape(self) -> None:
         """A path under the API that names no endpoint gives a JSON 404."""
         response = get(self.client, "nonesuch")
 
         self.assertEqual(response.status_code, 404)
-        self.assertEqual(response.json()["error"]["code"], "not_found")
+        self.assertEqual(response.json()["code"], "not_found")
+
+    def test_unknown_parameter_is_refused_before_any_query(self) -> None:
+        """``objects?limt=5`` is refused by name, and nothing is read."""
+        with self.assertNumQueries(0):
+            response = get(self.client, "objects", limt="5")
+
+        self.assertEqual(response.status_code, 400)
+        body = response.json()
+        self.assertEqual(
+            (body["code"], body["param"]), ("unsupported_parameter", "limt")
+        )
+        self.assertIs(body["retryable"], False)
+
+    def test_several_unknown_parameters_are_all_named(self) -> None:
+        """Two unknown parameters are listed under ``params``, not
+        ``param``."""
+        body = get(self.client, "nights", b="1", a="2").json()
+
+        self.assertEqual(body["params"], ["a", "b"])
+        self.assertNotIn("param", body)
+
+    def test_each_route_refuses_an_unknown_parameter(self) -> None:
+        """No route ignores a parameter it does not have."""
+        for path in (
+            "objects",
+            f"objects/{BIG_ID}",
+            f"objects/{BIG_ID}/forecasts/11",
+            "comparison",
+            "nights",
+            "nights/2026-11-13",
+        ):
+            with self.subTest(path=path):
+                body = get(self.client, path, nonesuch="1").json()
+                self.assertEqual(body["code"], "unsupported_parameter")
+
+    def test_unexpected_failure_hides_its_cause(self) -> None:
+        """An exception in a view gives 500 ``internal_error`` with a fixed
+        message; the exception's text goes only to the log."""
+        with (
+            mock.patch(
+                "seldon.api.views.nightly_summary",
+                side_effect=RuntimeError("secret-host"),
+            ),
+            self.assertLogs("seldon.api", "ERROR"),
+        ):
+            response = get(self.client, "nights")
+
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.json()["code"], "internal_error")
+        self.assertIs(response.json()["retryable"], False)
+        self.assertNotIn("secret-host", response.content.decode())
+
+    @override_settings(APP_VERSION="9.9.9")
+    def test_every_success_response_has_provenance_and_caveats(self) -> None:
+        """Each route names the service's release and the version of the
+        SCiMMA response contract it follows, and lists caveats."""
+        for path, params in (
+            ("objects", {}),
+            ("objects", {"dia_object_id": str(BIG_ID)}),
+            (f"objects/{BIG_ID}", {}),
+            (
+                f"objects/{BIG_ID}/forecasts/11",
+                {
+                    "package_name": REFERENCE,
+                    "package_version": "1.0.0",
+                    "head": FLUX,
+                },
+            ),
+            ("comparison", {}),
+            ("nights", {}),
+            ("nights/2026-11-13", {}),
+        ):
+            with self.subTest(path=path, params=params):
+                response = get(self.client, path, **params)
+                self.assertEqual(response.status_code, 200)
+                body = response.json()
+                self.assertEqual(body["provenance"]["service_version"], "9.9.9")
+                self.assertEqual(body["provenance"]["contract_version"], "1.1")
+                self.assertIsInstance(body["caveats"], list)
