@@ -169,7 +169,9 @@ def _store_latest(first: int, last: int) -> None:
     """Keep the latest scores among a range of products.
 
     The most probable class is the first with the highest probability in the
-    stored order, as ``seldon.read.objects.predicted_class`` picks it.
+    stored order, as ``seldon.read.objects.predicted_class`` picks it. The
+    latest products are chosen first, so that only their light curves, which
+    are large, are unpacked to be counted.
 
     Args:
         first: The lowest product id.
@@ -191,9 +193,9 @@ def _store_latest(first: int, last: int) -> None:
         cursor.execute(
             f"""
             INSERT INTO {score} ({columns})
-            SELECT DISTINCT ON (d.rubin_object_id, c.deployment_id, c.head)
-                d.rubin_object_id, c.deployment_id, c.head, p.id,
-                d.dia_source_id, d.observed_mjd, p.payload -> 'probabilities',
+            SELECT latest.rubin_object_id, latest.deployment_id, latest.head, p.id,
+                latest.dia_source_id, latest.observed_mjd,
+                p.payload -> 'probabilities',
                 (SELECT key
                  FROM jsonb_each_text(p.payload -> 'probabilities')
                       WITH ORDINALITY AS entry (key, value, position)
@@ -201,14 +203,20 @@ def _store_latest(first: int, last: int) -> None:
                 coalesce(jsonb_array_length(p.light_curve -> 'points'), 0),
                 p.caveats,
                 p.caveats @> jsonb_build_array(jsonb_build_object('code', %s::text))
-            FROM {product} p
-            JOIN {claim} c ON c.id = p.claim_id
-            JOIN {detection} d ON d.id = c.detection_id
-            WHERE p.id BETWEEN %s AND %s
-              AND p.output_kind = %s
-              AND p.payload -> 'probabilities' <> '{{}}'::jsonb
-            ORDER BY d.rubin_object_id, c.deployment_id, c.head,
-                d.observed_mjd DESC, d.dia_source_id DESC
+            FROM (
+                SELECT DISTINCT ON (d.rubin_object_id, c.deployment_id, c.head)
+                    d.rubin_object_id, c.deployment_id, c.head, p.id AS product_id,
+                    d.dia_source_id, d.observed_mjd
+                FROM {product} p
+                JOIN {claim} c ON c.id = p.claim_id
+                JOIN {detection} d ON d.id = c.detection_id
+                WHERE p.id BETWEEN %s AND %s
+                  AND p.output_kind = %s
+                  AND p.payload -> 'probabilities' <> '{{}}'::jsonb
+                ORDER BY d.rubin_object_id, c.deployment_id, c.head,
+                    d.observed_mjd DESC, d.dia_source_id DESC
+            ) latest
+            JOIN {product} p ON p.id = latest.product_id
             ON CONFLICT (rubin_object_id, deployment_id, head)
             DO UPDATE SET {replaced}
             WHERE (EXCLUDED.observed_mjd, EXCLUDED.dia_source_id)

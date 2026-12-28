@@ -57,17 +57,24 @@ NIGHT_YEARS = range(1900, 2200)
 DEFAULT_LIMIT = 50
 
 
-def _invalid(name: str, expected: str) -> ApiError:
+def _invalid(name: str, expected: str, maximum: int | None = None) -> ApiError:
     """Build the error for a parameter that cannot be read.
 
     Args:
         name: The parameter's name.
         expected: What it should have been.
+        maximum: The largest value or number allowed, when that was exceeded,
+            for a program to read.
 
     Returns:
         The ``invalid_parameter`` error.
     """
-    return ApiError("invalid_parameter", f"{name} must be {expected}.", params=[name])
+    return ApiError(
+        "invalid_parameter",
+        f"{name} must be {expected}.",
+        params=[name],
+        extra=None if maximum is None else {"maximum": maximum},
+    )
 
 
 def _identifier(value: str, name: str) -> int:
@@ -163,7 +170,9 @@ def _night_range(request: HttpRequest, default_nights: int) -> tuple[date, date]
     if from_night > to_night:
         raise _invalid("from_night", "on or before to_night")
     if (to_night - from_night).days + 1 > most:
-        raise _invalid("from_night", f"among the {most} nights that end with to_night")
+        raise _invalid(
+            "from_night", f"among the {most} nights that end with to_night", most
+        )
     return from_night, to_night
 
 
@@ -211,7 +220,7 @@ def _paging(
     if most is None:
         most = settings.API_LIMITS.api_page_max
     if limit > most:
-        raise _invalid("limit", f"at most {most}")
+        raise _invalid("limit", f"at most {most}", most)
     return limit, _count(request, "offset", 0)
 
 
@@ -424,7 +433,7 @@ def forecasts(request: HttpRequest) -> HttpResponse:
     inputs = _required_text(request, "dia_object_ids").split(",")
     most = settings.API_LIMITS.api_lookup_max_objects
     if len(inputs) > most:
-        raise _invalid("dia_object_ids", f"at most {most} identifiers")
+        raise _invalid("dia_object_ids", f"at most {most} identifiers", most)
     return api_response(
         {
             "results": object_forecasts(

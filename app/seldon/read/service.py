@@ -10,8 +10,9 @@ from typing import Any
 from django.conf import settings
 from django.utils import timezone
 
-from seldon.config.brokers import BabamulSettings, FinkSettings, LasairSettings
-from seldon.models import HeadRevision, ModelDeployment
+from seldon.config.brokers import BROKER_SETTINGS
+from seldon.deployments import current_revisions
+from seldon.models import ModelDeployment
 from seldon.read import iso
 from seldon.read.caveats import service_caveat
 from seldon.read.class_search import CLASS_SEARCH_NIGHTS, class_heads
@@ -124,33 +125,31 @@ def _live_models() -> list[dict[str, Any]]:
         class probabilities, empty before its first).
     """
     now = timezone.now()
-    enabled = {
-        (deployment, head): on
-        for deployment, head, on in HeadRevision.objects.filter(
-            deployment__retired_at__isnull=True, effective_at__lte=now
-        )
-        .order_by("effective_at", "pk")
-        .values_list("deployment", "head", "enabled")
-    }
     classes = {(c.deployment.pk, c.head): list(c.classes) for c in class_heads()}
-    return [
-        {
-            "model": model_label(deployment.package_name, deployment.package_version),
-            "registered_at": iso(deployment.registered_at),
-            "heads": [
-                {
-                    "head": head["name"],
-                    "output_kind": head["output_kind"],
-                    "enabled": enabled.get((deployment.pk, head["name"]), False),
-                    "classes": classes.get((deployment.pk, head["name"])),
-                }
-                for head in deployment.declaration.get("heads", [])
-            ],
-        }
-        for deployment in ModelDeployment.objects.filter(
-            retired_at__isnull=True
-        ).order_by("registered_at", "pk")
-    ]
+    models = []
+    for deployment in ModelDeployment.objects.filter(retired_at__isnull=True).order_by(
+        "registered_at", "pk"
+    ):
+        revisions = current_revisions(deployment, now)
+        models.append(
+            {
+                "model": model_label(
+                    deployment.package_name, deployment.package_version
+                ),
+                "registered_at": iso(deployment.registered_at),
+                "heads": [
+                    {
+                        "head": head["name"],
+                        "output_kind": head["output_kind"],
+                        "enabled": head["name"] in revisions
+                        and revisions[head["name"]].enabled,
+                        "classes": classes.get((deployment.pk, head["name"])),
+                    }
+                    for head in deployment.declaration.get("heads", [])
+                ],
+            }
+        )
+    return models
 
 
 def _brokers(names: tuple[str, ...]) -> list[dict[str, Any]]:
@@ -163,14 +162,10 @@ def _brokers(names: tuple[str, ...]) -> list[dict[str, Any]]:
         Each one's name, role and cuts; a full-stream broker qualifies no
         detection, so its cuts are ``None``.
     """
-    known = {
-        broker.name: broker
-        for broker in (FinkSettings, LasairSettings, BabamulSettings)
-    }
     described = []
     for name in names:
         # Not enabled: the settings then ask for no credentials.
-        broker = known[name](enabled=False)
+        broker = BROKER_SETTINGS[name](enabled=False)
         cuts = broker.thresholds
         described.append(
             {

@@ -128,9 +128,10 @@ ROUTES = {
         "`status`. An identifier that cannot be read fails only its own entry; "
         "too many identifiers refuse the whole request. Entries cover the live "
         "models, and retired ones only when no live model has any outcome for "
-        "the object." + PER_PART,
+        "the object. A model with nothing stored for an object is not listed in "
+        "its entry; `/service` lists all live models." + PER_PART,
         schemas.FORECASTS,
-        codes=("invalid_parameter", "busy"),
+        codes=("invalid_parameter",),
     ),
     "class_search": Route(
         "Rank objects by the models' scores for a class",
@@ -144,7 +145,7 @@ ROUTES = {
             settings.API_LIMITS.api_class_search_default,
             settings.API_LIMITS.api_class_search_max,
         ),
-        codes=("invalid_parameter", "busy"),
+        codes=("invalid_parameter",),
     ),
     "service": Route(
         "Describe the service",
@@ -223,7 +224,9 @@ def _parameter(name: str, route: Route) -> Schema:
         },
         "dia_object_ids": {
             "description": "The `diaObjectId`s, separated by commas; at most "
-            f"{limits.api_lookup_max_objects}.",
+            f"{limits.api_lookup_max_objects}. Every item counts and gets an "
+            "entry, also one that is repeated, empty or malformed. Spaces "
+            "around an item are ignored.",
             "schema": {"type": "string"},
             "example": schemas.OBJECT_ID,
             "required": True,
@@ -326,7 +329,9 @@ def _operation(path: str, pattern: URLPattern) -> dict[str, Any]:
         for name in pattern.callback.parameters
     ]
     description = route.description
+    codes = {*COMMON_CODES, *route.codes}
     if pattern.callback.heavy is not None:
+        codes.add("busy")
         which = "" if pattern.name == "class_search" else " with several identifiers"
         description += (
             f" A request{which} is refused with `busy` while "
@@ -345,12 +350,12 @@ def _operation(path: str, pattern: URLPattern) -> dict[str, Any]:
         )
     by_status: dict[int, list[str]] = {}
     for code in ERROR_CODES:
-        if code in (*COMMON_CODES, *route.codes):
+        if code in codes:
             by_status.setdefault(ERROR_CODES[code].status, []).append(code)
-    for status, codes in by_status.items():
+    for status, listed in by_status.items():
         responses[str(status)] = {
             "description": schemas.listed(
-                {code: ERROR_CODES[code].meaning for code in codes}
+                {code: ERROR_CODES[code].meaning for code in listed}
             ),
             "content": {"application/json": {"schema": schemas.ref("Error")}},
         }
@@ -397,7 +402,8 @@ def openapi() -> dict[str, Any]:
         f"callers together; over that the answer is `busy`, with "
         f"{BUSY_RETRY_AFTER_SECONDS} seconds to wait. An unknown parameter is "
         "refused by name. The web server in front of the API also limits "
-        "requests per address; its `429` answer has no JSON body.",
+        "requests per address. Its `429` answer is outside the contract and has no "
+        "JSON body; wait a few seconds, then retry more slowly.",
         "**Does not answer.**\n"
         + "\n".join(f"- {statement}" for statement in DOES_NOT_ANSWER),
     ]

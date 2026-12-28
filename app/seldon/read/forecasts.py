@@ -14,18 +14,18 @@ payloads are read only for the products shown.
 """
 
 import math
-from bisect import bisect_right
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
+from datetime import datetime
 from typing import Any
 
 from django.db.models import Q
 from seldon_model_contract import OutputKind
 
+from seldon.api.errors import ApiError
 from seldon.domain.contract.packets import LSST_SURVEY
 from seldon.domain.intake.light_curve import LSST_ZERO_POINT
 from seldon.models import (
-    Delivery,
     Detection,
     HeadRevision,
     LightCurvePoint,
@@ -34,7 +34,7 @@ from seldon.models import (
     RubinObject,
     night_of,
 )
-from seldon.read import FLUX_UNIT, iso, mjd_to_utc, parse_whole
+from seldon.read import FLUX_UNIT, brokers_by, enabled_at, iso, mjd_to_utc, parse_whole
 from seldon.read.caveats import describe_caveats, service_caveat
 from seldon.read.labels import UNCALIBRATED, alert_input, model_label
 from seldon.read.links import flux_curve_url, object_links
@@ -89,13 +89,11 @@ def object_forecasts(inputs: Sequence[str], param: str) -> list[dict[str, Any]]:
         entry: dict[str, Any] = {"index": index, "dia_object_id": text}
         if identifier is None:
             entry |= _status("invalid") | {
-                "error": {
-                    "code": "invalid_parameter",
-                    "message": f"{param}[{index}] must be a diaObjectId: "
-                    "decimal digits only.",
-                    "retryable": False,
-                    "param": f"{param}[{index}]",
-                }
+                "error": ApiError(
+                    "invalid_parameter",
+                    f"{param}[{index}] must be a diaObjectId: decimal digits only.",
+                    params=[f"{param}[{index}]"],
+                ).body()
             }
         elif identifier not in known:
             entry |= _status("no_record")
@@ -149,11 +147,10 @@ def _records(identifiers: set[int]) -> dict[int, dict[str, Any]]:
             output_kind__in=(OutputKind.CLASS_PROBABILITIES, OutputKind.FLUX_SERIES),
         ).defer("light_curve")
     }
-    brokers: dict[int, list[str]] = defaultdict(list)
-    for detection_id, broker in Delivery.objects.filter(
-        detection__in={c.detection_id for claims in shown.values() for c in claims}
-    ).values_list("detection_id", "broker"):
-        brokers[detection_id].append(broker)
+    brokers = brokers_by(
+        "detection_id",
+        detection__in={c.detection_id for claims in shown.values() for c in claims},
+    )
     observed: dict[int, set[str]] = defaultdict(set)
     for dia_object_id, band in (
         LightCurvePoint.objects.filter(dia_object_id__in=identifiers)
@@ -161,7 +158,14 @@ def _records(identifiers: set[int]) -> dict[int, dict[str, Any]]:
         .distinct()
     ):
         observed[dia_object_id].add(band)
-    awaiting = _awaiting(objects)
+    awaiting = _awaiting(
+        [
+            pk
+            for pk, obj in objects.items()
+            if obj.qualifying_detection_id is not None
+            and all(c.state != OutcomeClaim.State.PRODUCT for c in shown[pk])
+        ]
+    )
     return {
         obj.dia_object_id: _entry(
             obj,
@@ -209,9 +213,10 @@ def _latest_claims(objects: Iterable[int]) -> dict[int, list[OutcomeClaim]]:
         ].append(claim)
     found: dict[int, list[OutcomeClaim]] = defaultdict(list)
     for (pk, _, _), claims in by_head.items():
-        # At most one unsuccessful claim, then one product (False sorts first).
-        if len(claims) == 2 and _when(claims[0]) < _when(claims[1]):
-            claims = claims[1:]
+        if len(claims) == 2:
+            unsuccessful, product = claims  # As ordered by "succeeded".
+            if _when(unsuccessful) < _when(product):
+                claims = [product]
         found[pk].extend(claims)
     for claims in found.values():
         claims.sort(
@@ -236,7 +241,7 @@ def _when(claim: OutcomeClaim) -> tuple[float, int]:
     return claim.detection.observed_mjd, claim.detection.dia_source_id
 
 
-def _awaiting(objects: Iterable[int]) -> set[int]:
+def _awaiting(objects: Collection[int]) -> set[int]:
     """Find the objects a live model still owes an outcome.
 
     A model owes one when it has a due claim, or when no worker has claimed
@@ -250,14 +255,20 @@ def _awaiting(objects: Iterable[int]) -> set[int]:
     Returns:
         The primary keys of those with an outcome due.
     """
+    if not objects:
+        return set()
     live = Q(deployment__retired_at__isnull=True)
-    timelines: dict[tuple[int, str], list[tuple[Any, bool]]] = defaultdict(list)
+    timelines: dict[tuple[int, str], tuple[list[datetime], list[bool]]] = defaultdict(
+        lambda: ([], [])
+    )
     for deployment, head, effective_at, enabled in (
         HeadRevision.objects.filter(live)
         .order_by("effective_at", "pk")
         .values_list("deployment", "head", "effective_at", "enabled")
     ):
-        timelines[(deployment, head)].append((effective_at, enabled))
+        times, states = timelines[(deployment, head)]
+        times.append(effective_at)
+        states.append(enabled)
     claimed: dict[int, dict[tuple[int, str], str]] = defaultdict(dict)
     for detection, deployment, head, state in OutcomeClaim.objects.filter(
         live, detection__rubin_object__in=objects
@@ -270,14 +281,14 @@ def _awaiting(objects: Iterable[int]) -> set[int]:
     for pk, rubin_object, owed_at, released_at in owed.values_list(
         "pk", "rubin_object", "owed_at", "light_curve_released_at"
     ):
-        states = claimed[pk]
-        if OutcomeClaim.State.DUE in states.values():
+        if OutcomeClaim.State.DUE in claimed[pk].values():
             found.add(rubin_object)
         elif released_at is None and owed_at is not None:
-            for key, timeline in timelines.items():
-                in_effect = bisect_right(timeline, owed_at, key=lambda r: r[0]) - 1
-                if key not in states and in_effect >= 0 and timeline[in_effect][1]:
-                    found.add(rubin_object)
+            if any(
+                key not in claimed[pk] and enabled_at(times, states, owed_at)
+                for key, (times, states) in timelines.items()
+            ):
+                found.add(rubin_object)
     return found
 
 

@@ -17,12 +17,17 @@ This module holds the helpers the query modules share.
 
 import math
 import re
+from bisect import bisect_right
+from collections import defaultdict
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 
 from seldon.domain.intake.light_curve import LSST_ZERO_POINT
 from seldon.domain.intake.time_scales import TAI_MINUS_UTC_SECONDS
 from seldon.models import (
     NIGHT_START,
+    Delivery,
     HeadRefusal,
     OutcomeClaim,
     Product,
@@ -32,7 +37,6 @@ from seldon.models import (
 #: MJD zero, as a UTC time.
 MJD_EPOCH = datetime(1858, 11, 17, tzinfo=UTC)
 
-#: The largest signed 64-bit integer.
 MAX_INTEGER = 2**63 - 1
 
 TAI_MINUS_UTC = timedelta(seconds=TAI_MINUS_UTC_SECONDS)
@@ -62,6 +66,39 @@ def parse_whole(text: str) -> int | None:
     if not re.fullmatch(r"[0-9]{1,19}", text) or int(text) > MAX_INTEGER:
         return None
     return int(text)
+
+
+def enabled_at(
+    times: Sequence[datetime], states: Sequence[bool], when: datetime
+) -> bool:
+    """Say whether a deployment head was enabled at a moment.
+
+    Args:
+        times: When each of its revisions took effect, oldest first.
+        states: Whether each revision enabled it.
+        when: The moment.
+
+    Returns:
+        What the revision in effect then said; false before the first.
+    """
+    in_effect = bisect_right(times, when) - 1
+    return in_effect >= 0 and states[in_effect]
+
+
+def brokers_by(key: str, **filters: Any) -> dict[int, list[str]]:
+    """Group the brokers that delivered detections.
+
+    Args:
+        key: The delivery field to group by, such as ``detection_id``.
+        **filters: Filters on the deliveries.
+
+    Returns:
+        The brokers per value of the key; an empty list for any other.
+    """
+    found: dict[int, list[str]] = defaultdict(list)
+    for value, broker in Delivery.objects.filter(**filters).values_list(key, "broker"):
+        found[value].append(broker)
+    return found
 
 
 def mjd_to_utc(mjd_tai: float) -> datetime:

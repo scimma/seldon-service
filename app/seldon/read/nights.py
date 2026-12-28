@@ -7,7 +7,6 @@ product or a refusal.
 """
 
 import math
-from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from datetime import date, datetime, timedelta
@@ -33,6 +32,7 @@ from seldon.models import (
     night_of,
 )
 from seldon.read import (
+    enabled_at,
     SETTLED,
     TAI_MINUS_UTC,
     iso,
@@ -289,8 +289,7 @@ def _outcomes_by_head(
                 or (retired is not None and owed_at >= retired)
             ):
                 continue
-            in_effect = bisect_right(times, owed_at) - 1
-            if in_effect >= 0 and states[in_effect]:
+            if enabled_at(times, states, owed_at):
                 claimed[detection_id] = "due"
     return {key: value for key, value in outcomes.items() if value}
 

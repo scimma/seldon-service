@@ -55,6 +55,7 @@ class ForecastsEndpointTests(ApiTestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()["param"], "dia_object_ids")
         self.assertIn("at most 2", response.json()["message"])
+        self.assertEqual(response.json()["maximum"], 2)
 
     def test_identifiers_are_required(self) -> None:
         """A request without any is refused by name."""

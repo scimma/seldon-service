@@ -452,4 +452,5 @@ class ResponseTests(ApiTestCase):
         """A refused parameter, several of them, and a missing object."""
         self.assert_documented("/objects", "objects", 400, nonesuch="1")
         self.assert_documented("/objects", "objects", 400, nonesuch="1", other="2")
+        self.assert_documented("/objects", "objects", 400, limit="100000")
         self.assert_documented("/objects/{dia_object_id}", "objects/77", 404)

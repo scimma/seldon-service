@@ -27,6 +27,7 @@ from seldon.models import (
 from seldon.read import (
     FLUX_UNIT,
     SETTLED,
+    brokers_by,
     deployment_label,
     iso,
     mjd_to_utc,
@@ -219,11 +220,7 @@ def _object_records(
         failure); and the detections with no outcome yet.
     """
     detections = list(rubin_object.detections.order_by("observed_mjd", "dia_source_id"))
-    brokers: dict[int, list[str]] = defaultdict(list)
-    for detection_id, broker in Delivery.objects.filter(
-        detection__in=detections
-    ).values_list("detection_id", "broker"):
-        brokers[detection_id].append(broker)
+    brokers = brokers_by("detection_id", detection__in=detections)
 
     claims: dict[int, list[OutcomeClaim]] = defaultdict(list)
     for claim in _settled_claims(detection__in=detections).order_by("pk"):

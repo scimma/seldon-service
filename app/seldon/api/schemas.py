@@ -13,9 +13,11 @@ from seldon_model_contract import OutputKind
 from seldon_model_contract.vocabulary import RefusalCode
 
 from seldon.api.errors import ERROR_CODES
+from seldon.api.guard import API_STATUS, CONTRACT_VERSION
 from seldon.config.api import BROKER_NAMES
 from seldon.domain.intake.delivery import BrokerRole
 from seldon.models import Detection, OutcomeClaim
+from seldon.read import FLUX_UNIT
 from seldon.read.caveats import MESSAGES, SERVICE_CAVEATS
 from seldon.read.forecasts import STATUSES
 
@@ -80,17 +82,18 @@ def nullable(schema: Schema) -> Schema:
     return {**schema, "type": [schema["type"], "null"], **more}
 
 
-def items(description: str, schema: Schema) -> Schema:
+def items(description: str, schema: Schema, **more: Any) -> Schema:
     """Describe a list.
 
     Args:
         description: What it holds and in what order.
         schema: The schema of one element.
+        **more: Further schema keywords, such as ``examples``.
 
     Returns:
         The schema.
     """
-    return {"type": "array", "description": description, "items": schema}
+    return {"type": "array", "description": description, "items": schema, **more}
 
 
 def by_name(description: str, schema: Schema, example: Mapping[str, Any]) -> Schema:
@@ -172,9 +175,11 @@ NIGHT = text(
     "named by the date it starts on.",
     "2026-11-11",
 )
-BAND = text("The filter band.", "r")
-SURVEY = text("The survey the band belongs to.", "lsst")
-FLUX_UNIT = text("The unit of every flux in this part.", "nJy", const="nJy")
+BAND = text("The filter band; `lsst` has u, g, r, i, z and y.", "r")
+SURVEY = text("The survey the band belongs to; Rubin's own is `lsst`.", "lsst")
+FLUX_UNIT_MEMBER = text(
+    "The unit of every flux in this part.", FLUX_UNIT, const=FLUX_UNIT
+)
 ZERO_POINT = number("AB magnitude of a flux of 1 in the flux unit.", 31.4)
 BROKERS = items(
     "The brokers that delivered the detection, by name.", text("A broker.", "fink")
@@ -266,7 +271,7 @@ COMPONENTS: dict[str, Schema] = {
     "Error": record(
         "Why a request was refused or failed.",
         {
-            "api_status": text("The API's status.", "preview", const="preview"),
+            "api_status": text("The API's status.", API_STATUS, const=API_STATUS),
             "code": text(
                 "The reason, for a program to branch on.\n\n"
                 + listed(
@@ -291,6 +296,11 @@ COMPONENTS: dict[str, Schema] = {
             "retry_after_seconds": whole(
                 "Seconds to wait before a retry, the same as `Retry-After`.", 5
             ),
+            "maximum": whole(
+                "The largest number, page or period (in nights) allowed, when the "
+                "parameter at fault exceeded it.",
+                100,
+            ),
             "known_classes": items(
                 "The classes the live models know, when `class` is none of them.",
                 text("A class.", "SNIa"),
@@ -304,6 +314,7 @@ COMPONENTS: dict[str, Schema] = {
             "param",
             "params",
             "retry_after_seconds",
+            "maximum",
             "known_classes",
             "live_models",
         ),
@@ -318,14 +329,14 @@ COMPONENTS: dict[str, Schema] = {
             ),
             "message": text(
                 "The caveat, for a person.",
-                "The model used 3 observations; it was trained on light curves "
+                "The model used 6 observations; it was trained on light curves "
                 "with at least 8.",
             ),
             "detail": {
                 "type": "object",
                 "description": "Facts behind the caveat; the keys depend on the code.",
                 "additionalProperties": True,
-                "examples": [{"n_observations": 3, "min_points": 8}],
+                "examples": [{"n_observations": 6, "min_points": 8}],
             },
         },
     ),
@@ -410,7 +421,8 @@ COMPONENTS: dict[str, Schema] = {
     "Brightness": record("A forecast flux at one time.", BRIGHTNESS),
     "BandSummary": record(
         "Where one band's forecast is brightest. Exactly one of `peak` and "
-        "`edge` is given.",
+        "`edge` is given. The curve `full_curve` links to has the "
+        "uncertainties.",
         {
             "survey": SURVEY,
             "band": BAND,
@@ -436,7 +448,10 @@ COMPONENTS: dict[str, Schema] = {
                         "predicted peak.",
                         {
                             "at": text(
-                                "Which end of the window.",
+                                "Which end of the window. `start`: the forecast "
+                                "is never brighter later. `end`: it is "
+                                "brightest when the window closes, so a peak "
+                                "may come after it.",
                                 "start",
                                 enum=["start", "end"],
                             )
@@ -463,7 +478,7 @@ COMPONENTS: dict[str, Schema] = {
         PART
         | {
             "head": HEAD | {"examples": ["flux_forecast"]},
-            "flux_unit": FLUX_UNIT,
+            "flux_unit": FLUX_UNIT_MEMBER,
             "bands": items("Each forecast band.", ref("BandSummary")),
             "caveats": CAVEATS,
             "full_curve": text(
@@ -545,6 +560,7 @@ COMPONENTS: dict[str, Schema] = {
             "unsuccessful": items(
                 "Refusals and failures newer than those, or in their place.",
                 ref("Unsuccessful"),
+                examples=[[]],
             ),
         },
         optional=(
@@ -562,15 +578,16 @@ ENVELOPE = {
     "api_status": text(
         "The API's status. While it is `preview`, any part of it can change "
         "between releases.",
-        "preview",
-        const="preview",
+        API_STATUS,
+        const=API_STATUS,
     ),
     "provenance": record(
         "What produced the answer.",
         {
             "service_version": text("The SELDON release that answered.", "0.9.0"),
             "contract_version": text(
-                "The version of the SCiMMA Agent Response Contract followed.", "1.1"
+                "The version of the SCiMMA Agent Response Contract followed.",
+                CONTRACT_VERSION,
             ),
         },
     ),
@@ -697,7 +714,7 @@ OBJECT = response(
             "The measurements that came with the object's alerts.",
             {
                 "dia_object_id": DIA_OBJECT_ID,
-                "flux_unit": FLUX_UNIT,
+                "flux_unit": FLUX_UNIT_MEMBER,
                 "zero_point": ZERO_POINT,
                 "points": items(
                     "The measurements, by band, then time.",
@@ -772,7 +789,7 @@ COMPARISON = response(
         "note": text("What the sample leaves out.", "The sample covers only..."),
         "from_night": FROM_NIGHT,
         "to_night": TO_NIGHT,
-        "flux_unit": FLUX_UNIT,
+        "flux_unit": FLUX_UNIT_MEMBER,
         "updated_at": nullable(
             text(
                 f"When the comparison was last updated, {UTC_TIME}.",
@@ -1108,7 +1125,7 @@ CLASS_SEARCH = response(
                                 "n_points": whole(
                                     "Number of light-curve points the scores were "
                                     "computed from.",
-                                    9,
+                                    6,
                                 ),
                                 "caveats": CAVEATS,
                             },
@@ -1128,10 +1145,12 @@ CLASS_SEARCH = response(
                 MODEL_AND_HEAD
                 | {"classes": items("The classes it knows.", text("A class.", "SNIa"))},
             ),
+            examples=[[]],
         ),
         "without_scores": items(
             "Live models that have not scored any object yet.",
             record("One model.", MODEL_AND_HEAD),
+            examples=[[]],
         ),
         "forecasts": items(
             "Each listed object's forecasts, once, in the order they are first "

@@ -20,12 +20,11 @@ from seldon.api.errors import ApiError
 from seldon.models import (
     ClassScore,
     ClassScoreState,
-    Delivery,
     HeadRevision,
     ModelDeployment,
     night_of,
 )
-from seldon.read import iso, mjd_to_utc, night_start, utc_to_mjd
+from seldon.read import brokers_by, iso, mjd_to_utc, night_start, utc_to_mjd
 from seldon.read.caveats import describe_caveats, service_caveat
 from seldon.read.forecasts import object_forecasts
 from seldon.read.labels import UNCALIBRATED, alert_input, model_label
@@ -108,15 +107,21 @@ def class_heads() -> list[ClassHead]:
             "registered_at", "pk"
         )
     }
-    classes = {
-        (deployment, head): tuple(sorted(probabilities))
-        for deployment, head, probabilities in ClassScore.objects.filter(
-            deployment__in=deployments
+    # One indexed read per head: a DISTINCT ON would read every score.
+    classes = {}
+    for deployment, head in (
+        HeadRevision.objects.filter(deployment__in=deployments)
+        .values_list("deployment", "head")
+        .distinct()
+    ):
+        newest = (
+            ClassScore.objects.filter(deployment=deployment, head=head)
+            .order_by("-observed_mjd")
+            .values_list("probabilities", flat=True)
+            .first()
         )
-        .order_by("deployment", "head", "-observed_mjd")
-        .distinct("deployment", "head")
-        .values_list("deployment", "head", "probabilities")
-    }
+        if newest is not None:
+            classes[(deployment, head)] = tuple(sorted(newest))
     declared = {
         (pk, head["name"])
         for pk, deployment in deployments.items()
@@ -407,11 +412,10 @@ def _add_inputs(lists: list[dict[str, Any]]) -> None:
         lists: The ranked lists, changed in place.
     """
     entries = [entry for ranked in lists for entry in ranked["objects"]]
-    brokers: dict[int, list[str]] = {}
-    for dia_source_id, broker in Delivery.objects.filter(
-        detection__dia_source_id__in={e["input"]["detection_id"] for e in entries}
-    ).values_list("detection__dia_source_id", "broker"):
-        brokers.setdefault(dia_source_id, []).append(broker)
+    brokers = brokers_by(
+        "detection__dia_source_id",
+        detection__dia_source_id__in={e["input"]["detection_id"] for e in entries},
+    )
     for entry in entries:
         detection = entry["input"]["detection_id"]
-        entry["input"] = alert_input(detection, brokers.get(detection, []))
+        entry["input"] = alert_input(detection, brokers[detection])
