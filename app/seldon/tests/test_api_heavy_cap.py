@@ -16,6 +16,7 @@ from django.test import RequestFactory, TransactionTestCase, override_settings
 from seldon.api.errors import ApiError
 from seldon.api.guard import HEAVY_LOCK_CLASS, api_endpoint, run_guarded
 from seldon.config.api import ApiSettings
+from seldon.mcp.tools import TOOLS
 from seldon.models import RubinObject
 
 
@@ -53,6 +54,23 @@ class HeavyCapTests(TransactionTestCase):
             )
             self.assertTrue(cursor.fetchone()[0])
         return other
+
+    def test_chat_tools_share_the_slots(self) -> None:
+        """With both slots taken, the tools that read forecasts answer busy
+        with the time to wait; the description still answers."""
+        for slot in (0, 1):
+            self.hold(slot)
+        for name, arguments in (
+            ("get_object_forecasts", {"dia_object_ids": ["1"]}),
+            ("find_top_objects_for_class", {"class": "SNIa"}),
+            ("summarize_model_performance", {}),
+        ):
+            with self.subTest(name):
+                outcome = TOOLS[name].call(arguments)
+                self.assertEqual(outcome.code, "busy")
+                self.assertIs(outcome.body["retryable"], True)
+                self.assertEqual(outcome.body["retry_after_seconds"], 5)
+        self.assertIsNone(TOOLS["describe_seldon"].call({}).code)
 
     def ask(self) -> HttpResponse:
         """Send a heavy request.

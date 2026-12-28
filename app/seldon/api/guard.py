@@ -117,10 +117,10 @@ def _identifiers_as_text(value: Any) -> Any:
     return value
 
 
-def api_response(
+def answer_body(
     payload: dict[str, Any], provenance: dict[str, Any] | None = None
-) -> JsonResponse:
-    """Render a body as a successful API response.
+) -> dict[str, Any]:
+    """Give a successful answer the members every answer carries.
 
     Args:
         payload: The body. Its ``caveats``, when it has any, are those of
@@ -130,23 +130,48 @@ def api_response(
             model.
 
     Returns:
-        The JSON response, labeled a preview, with its provenance and
-        caveats, and with Rubin identifiers as decimal strings.
+        The body, labeled a preview, with its provenance and caveats, and
+        with Rubin identifiers as decimal strings.
     """
-    return JsonResponse(
-        _identifiers_as_text(
-            {
-                "api_status": API_STATUS,
-                "provenance": {
-                    "service_version": settings.APP_VERSION,
-                    "contract_version": CONTRACT_VERSION,
-                    **(provenance or {}),
-                },
-                "caveats": [],
-                **payload,
-            }
-        )
+    return _identifiers_as_text(
+        {
+            "api_status": API_STATUS,
+            "provenance": {
+                "service_version": settings.APP_VERSION,
+                "contract_version": CONTRACT_VERSION,
+                **(provenance or {}),
+            },
+            "caveats": [],
+            **payload,
+        }
     )
+
+
+def api_response(
+    payload: dict[str, Any], provenance: dict[str, Any] | None = None
+) -> JsonResponse:
+    """Render a body as a successful API response.
+
+    Args:
+        payload: The body, as ``answer_body`` takes it.
+        provenance: As ``answer_body`` takes it.
+
+    Returns:
+        The JSON response.
+    """
+    return JsonResponse(answer_body(payload, provenance))
+
+
+def error_body(error: ApiError) -> dict[str, Any]:
+    """Give the body that reports an error, over REST and in chat.
+
+    Args:
+        error: The error.
+
+    Returns:
+        The contract's error body, labeled a preview.
+    """
+    return {"api_status": API_STATUS, **error.body()}
 
 
 def error_response(error: ApiError) -> JsonResponse:
@@ -158,9 +183,7 @@ def error_response(error: ApiError) -> JsonResponse:
     Returns:
         The response, with ``Retry-After`` when the error sets one.
     """
-    response = JsonResponse(
-        {"api_status": API_STATUS, **error.body()}, status=error.status
-    )
+    response = JsonResponse(error_body(error), status=error.status)
     if error.retry_after is not None:
         response["Retry-After"] = str(error.retry_after)
     return response

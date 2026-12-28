@@ -40,6 +40,7 @@ class ApiSettingsTests(SimpleTestCase):
             (found.mcp_class_search_default, found.mcp_class_search_max), (10, 20)
         )
         self.assertEqual((found.api_max_nights, found.mcp_max_nights), (31, 31))
+        self.assertEqual(found.mcp_result_max_characters, 140_000)
         self.assertEqual(found.api_page_max, 200)
         self.assertEqual(found.heavy_request_limit, 2)
         self.assertEqual(found.tool_call_retention_days, 90)

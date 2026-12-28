@@ -51,6 +51,9 @@ class ApiSettings(BaseSettings):
         mcp_class_search_max: Most chat class search results per model.
         api_max_nights: Longest night range over REST.
         mcp_max_nights: Longest night range in chat.
+        mcp_result_max_characters: Most characters of JSON in one chat
+            answer; a longer one is shortened. Claude cuts off at about
+            150,000.
         api_page_max: Largest page of a list; the Comparison page asks for
             100 rows, so it cannot be smaller.
         heavy_request_limit: Class searches and lookups of several objects
@@ -71,6 +74,7 @@ class ApiSettings(BaseSettings):
     mcp_class_search_max: int = Field(20, gt=0)
     api_max_nights: int = Field(31, gt=0)
     mcp_max_nights: int = Field(31, gt=0)
+    mcp_result_max_characters: int = Field(140_000, ge=20_000)
     api_page_max: int = Field(200, ge=100)
     heavy_request_limit: int = Field(2, gt=0)
     tool_call_retention_days: int = Field(90, ge=31)
