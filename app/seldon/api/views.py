@@ -27,6 +27,7 @@ from django.utils import timezone
 from seldon.api.errors import ApiError
 from seldon.api.guard import api_endpoint, api_response
 from seldon.models import night_of
+from seldon.read import parse_whole
 from seldon.read.comparison import stored_comparison
 from seldon.read.nights import nightly_summary
 from seldon.read.objects import (
@@ -51,11 +52,6 @@ NIGHT_YEARS = range(1900, 2200)
 
 #: The default page size of a list.
 DEFAULT_LIMIT = 50
-
-#: The largest value a Rubin identifier can take (a signed 64-bit integer).
-MAX_IDENTIFIER = 2**63 - 1
-
-DECIMAL = re.compile(r"[0-9]+")
 
 
 def _invalid(name: str, expected: str) -> ApiError:
@@ -84,9 +80,10 @@ def _identifier(value: str, name: str) -> int:
     Raises:
         ApiError: If it is not a decimal integer that fits in 64 bits.
     """
-    if not DECIMAL.fullmatch(value) or int(value) > MAX_IDENTIFIER:
+    identifier = parse_whole(value)
+    if identifier is None:
         raise _invalid(name, "a decimal integer below 2^63")
-    return int(value)
+    return identifier
 
 
 def _required_text(request: HttpRequest, name: str) -> str:
@@ -184,9 +181,10 @@ def _count(request: HttpRequest, name: str, default: int) -> int:
     value = request.GET.get(name)
     if value is None:
         return default
-    if not DECIMAL.fullmatch(value):
-        raise _invalid(name, "a non-negative integer")
-    return int(value)
+    number = parse_whole(value)
+    if number is None:
+        raise _invalid(name, "a non-negative integer below 2^63")
+    return number
 
 
 def _paging(request: HttpRequest) -> tuple[int, int]:

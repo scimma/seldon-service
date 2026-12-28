@@ -16,6 +16,7 @@ This module holds the helpers the query modules share.
 """
 
 import math
+import re
 from datetime import UTC, date, datetime, timedelta
 
 from seldon.domain.intake.light_curve import LSST_ZERO_POINT
@@ -31,6 +32,9 @@ from seldon.models import (
 #: MJD zero, as a UTC time.
 MJD_EPOCH = datetime(1858, 11, 17, tzinfo=UTC)
 
+#: The largest signed 64-bit integer.
+MAX_INTEGER = 2**63 - 1
+
 TAI_MINUS_UTC = timedelta(seconds=TAI_MINUS_UTC_SECONDS)
 
 #: The unit light-curve fluxes are stored in.
@@ -42,6 +46,22 @@ SETTLED = {
     OutcomeClaim.State.REFUSAL: "refusals",
     OutcomeClaim.State.FAILURE: "failures",
 }
+
+
+def parse_whole(text: str) -> int | None:
+    """Read a whole number, such as a Rubin identifier, in decimal digits.
+
+    Args:
+        text: The text.
+
+    Returns:
+        The number, or ``None`` when the text is not decimal digits or the
+        number does not fit in a signed 64-bit integer, the largest that a
+        Rubin identifier or a database offset can be.
+    """
+    if not re.fullmatch(r"[0-9]{1,19}", text) or int(text) > MAX_INTEGER:
+        return None
+    return int(text)
 
 
 def mjd_to_utc(mjd_tai: float) -> datetime:

@@ -13,7 +13,7 @@ from pathlib import Path
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
 
-from seldon.api.views import DECIMAL, MAX_IDENTIFIER
+from seldon.read import parse_whole
 from seldon.read.objects import search_objects
 
 logger = logging.getLogger("seldon.web")
@@ -58,9 +58,8 @@ def _received(dia_object_id: str) -> bool:
     Returns:
         Whether it is a decimal 64-bit identifier of a received object.
     """
-    if not DECIMAL.fullmatch(dia_object_id) or int(dia_object_id) > MAX_IDENTIFIER:
-        return False
-    return search_objects(int(dia_object_id))["total"] > 0
+    identifier = parse_whole(dia_object_id)
+    return identifier is not None and search_objects(identifier)["total"] > 0
 
 
 def object_page(request: HttpRequest, dia_object_id: str) -> HttpResponse:

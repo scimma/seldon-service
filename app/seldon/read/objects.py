@@ -117,7 +117,7 @@ def flux_series(product: Product) -> dict[str, Any] | None:
     }
 
 
-def _marked(event: dict[str, Any] | None) -> dict[str, Any] | None:
+def marked_event(event: dict[str, Any] | None) -> dict[str, Any] | None:
     """Mark a qualifying event's broker scores as uncalibrated.
 
     Args:
@@ -247,7 +247,7 @@ def _object_records(
             unresolved.append({**common, "state": detection.state})
         event = (detection.qualification or {}).get("qualifying_event") or None
         if detailed:
-            event = _marked(event)
+            event = marked_event(event)
         for claim in settled:
             record = {**common, **outcome_fields(claim), "qualifying_event": event}
             if detailed:
@@ -259,7 +259,7 @@ def _object_records(
     return records, unresolved
 
 
-def _qualifying_event(rubin_object: RubinObject) -> dict[str, Any] | None:
+def qualifying_event_of(rubin_object: RubinObject) -> dict[str, Any] | None:
     """Describe the event that qualified an object.
 
     Args:
@@ -311,7 +311,7 @@ def object_report(dia_object_id: int) -> dict[str, Any] | None:
     paired, unresolved = _object_records(rubin_object, detailed=False)
     return {
         "dia_object_id": rubin_object.dia_object_id,
-        "qualifying_event": _qualifying_event(rubin_object),
+        "qualifying_event": qualifying_event_of(rubin_object),
         "records": [record for record, _ in paired],
         "unresolved_detections": unresolved,
     }
@@ -365,7 +365,7 @@ def object_detail(dia_object_id: int) -> dict[str, Any] | None:
     ]
     return {
         "dia_object_id": rubin_object.dia_object_id,
-        "qualifying_event": _marked(_qualifying_event(rubin_object)),
+        "qualifying_event": marked_event(qualifying_event_of(rubin_object)),
         "light_curve": object_light_curve(rubin_object.dia_object_id),
         "series": series,
         "unresolved_detections": unresolved,
