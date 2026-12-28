@@ -79,15 +79,15 @@ def stored_comparison(
 
     Returns:
         The definition, the note on what the sample leaves out (also given
-        as a caveat), the range,
-        the flux unit, when the comparison was last updated and whether it is
-        still being built, the total number of compared measurements, one
-        page of rows (largest absolute residual first, then in the order they
-        were stored), one block per compared model (earlier-registered
-        first) and, with two compared models, the head-to-head figures per
-        band. With two models each model's histograms cover the shared set;
-        with one they cover all its measurements. While the comparison is
-        being built there are no rows, models or head-to-head figures.
+        as a caveat), the range, the flux unit, when the comparison was last
+        updated and whether it is still being built, the total number of
+        compared measurements, one page of rows (largest absolute residual
+        first, then in the order they were stored), one block per compared
+        model (earlier-registered first) and, with two compared models, the
+        head-to-head figures per band. With two models each model's
+        histograms cover the shared set; with one they cover all its
+        measurements. While the comparison is being built there are no rows,
+        models or head-to-head figures, and a caveat says so.
 
     Raises:
         ValueError: If the range is reversed.
@@ -115,6 +115,14 @@ def stored_comparison(
         "head_to_head": None,
     }
     if building:
+        result["caveats"].append(
+            {
+                "code": "comparison_building",
+                "message": "The comparison is still being built, so no rows or "
+                "figures are given yet; ask again in a few minutes.",
+                "detail": {},
+            }
+        )
         return result
     in_range = models.Q()
     if from_night is not None:

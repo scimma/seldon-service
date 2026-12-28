@@ -441,10 +441,14 @@ class NightEndpointTests(ApiTestCase):
             after = get(self.client, "nights/2026-11-13").json()
 
         self.assertTrue(before["pending"])
+        (caveat,) = before["caveats"]
+        self.assertEqual(caveat["code"], "nights_pending")
+        self.assertEqual(caveat["detail"], {"nights": ["2026-11-13"]})
         self.assertIsNone(before["checked_at"])
         self.assertNotIn("heads", before)
         self.assertEqual(before["alerts"]["all"], 5)
         self.assertFalse(after["pending"])
+        self.assertEqual(after["caveats"], [])
         self.assertEqual(after["checked_at"], now.isoformat())
         self.assertEqual(after["summarized_at"], now.isoformat())
         self.assertEqual(after["detections"], {"owed": 2, "missed": 0})
@@ -655,6 +659,9 @@ class ComparisonBuildingTests(TestCase):
         ).json()
 
         self.assertTrue(body["building"])
+        self.assertIn(
+            "comparison_building", [caveat["code"] for caveat in body["caveats"]]
+        )
         self.assertIsNone(body["updated_at"])
         self.assertEqual((body["rows"], body["total"], body["models"]), ([], 0, []))
         self.assertIsNone(body["head_to_head"])
@@ -732,6 +739,28 @@ class GuardTests(ApiTestCase):
             (body["code"], body["param"]), ("unsupported_parameter", "limt")
         )
         self.assertIs(body["retryable"], False)
+
+    def test_search_refuses_a_range_or_paging_beside_it(self) -> None:
+        """A search covers all history, so a range or page size given with
+        it is refused by name rather than ignored."""
+        response = get(
+            self.client, "objects", dia_object_id="2002", limit="5", from_night="x"
+        )
+
+        self.assertEqual(response.status_code, 400)
+        body = response.json()
+        self.assertEqual(body["code"], "unsupported_parameter")
+        self.assertEqual(body["params"], ["from_night", "limit"])
+
+    def test_dates_at_the_ends_of_the_calendar_are_refused(self) -> None:
+        """Dates whose range arithmetic would overflow are the caller's
+        error, not the service's."""
+        for path in ("objects", "nights", "comparison"):
+            for value in ("0001-01-01", "9999-12-31"):
+                with self.subTest(path=path, value=value):
+                    response = get(self.client, path, to_night=value)
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.json()["param"], "to_night")
 
     def test_several_unknown_parameters_are_all_named(self) -> None:
         """Two unknown parameters are listed under ``params``, not

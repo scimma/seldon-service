@@ -19,13 +19,19 @@ and publishes the images (see `docs/guides/releasing.md`).
     `range_too_large` is `invalid_parameter` naming `from_night`.
   - An unknown query parameter is refused with `unsupported_parameter`
     instead of ignored, and a `limit` over the maximum is refused instead of
-    lowered.
+    lowered. A night range or paging beside `dia_object_id` is refused too.
   - `api_status` is `preview` instead of `unstable`.
   - An outcome's `caveats` are objects with `code`, `message` and `detail`;
     `caveat_details` is gone.
 - Every successful response carries `provenance` and `caveats`. Each model
   result names its `model` and `input`, and class probabilities and broker
-  scores are marked `uncalibrated`.
+  scores are marked `uncalibrated`. Caveats also say when the comparison is
+  still being built and which nights have no stored figures yet.
+
+### Fixed
+
+- A night at either end of the calendar, such as `0001-01-01`, gives a 400
+  naming the parameter instead of a 500.
 
 ### Added
 

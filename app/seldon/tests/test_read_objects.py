@@ -228,11 +228,25 @@ class ObjectDetailTests(TestCase):
         self.obj.qualifying_broker = "lasair"
         self.obj.qualifying_sn_like_score = 1.0
         self.obj.save()
+        self.obj.detections.filter(dia_source_id=31).update(
+            qualification={
+                "thresholds": {},
+                "qualifying_event": {"broker": "lasair", "sn_like_score": 1.0},
+            }
+        )
 
         event = object_detail(3003)["qualifying_event"]
+        on_outcomes = [
+            o["qualifying_event"] for o in self.outcomes() if o["dia_source_id"] == 31
+        ]
 
         self.assertEqual((event["broker"], event["sn_like_score"]), ("lasair", 1.0))
         self.assertEqual(event["calibration"], "uncalibrated")
+        self.assertEqual(
+            on_outcomes,
+            [{"broker": "lasair", "sn_like_score": 1.0, "calibration": "uncalibrated"}]
+            * 3,
+        )
 
     def test_grid_of_the_newest_flux_forecast_survives_a_later_failure(
         self,
@@ -264,6 +278,9 @@ class ObjectDetailTests(TestCase):
         found = forecast_grid(3003, 31, REFERENCE, "2.0.0", FLUX)
 
         self.assertEqual(found["deployment"], f"{REFERENCE} 2.0.0")
+        (caveat,) = found["caveats"]
+        self.assertEqual(caveat["code"], "sparse_light_curve")
+        self.assertTrue(caveat["message"])
         for got, want in zip(found["flux_series"]["flux"], [1e4, 2e4]):
             self.assertAlmostEqual(got, want, places=6)
         self.assertEqual(found["flux_series"]["payload_zero_point"], 26.4)

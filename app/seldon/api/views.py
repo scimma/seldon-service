@@ -45,6 +45,10 @@ COMPARISON_NIGHTS = 30
 #: Nights the nightly summary covers by default: the last 14.
 SUMMARY_NIGHTS = 14
 
+#: The years a night may fall in; dates near the calendar's ends would
+#: overflow the arithmetic on ranges.
+NIGHT_YEARS = range(1900, 2200)
+
 #: The default page size of a list.
 DEFAULT_LIMIT = 50
 
@@ -115,14 +119,19 @@ def _night(value: str, name: str) -> date:
         The night.
 
     Raises:
-        ApiError: If it is not a ``YYYY-MM-DD`` date.
+        ApiError: If it is not a ``YYYY-MM-DD`` date in ``NIGHT_YEARS``.
     """
     if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
         raise _invalid(name, "a date written YYYY-MM-DD")
     try:
-        return date.fromisoformat(value)
+        night = date.fromisoformat(value)
     except ValueError:
         raise _invalid(name, "a date written YYYY-MM-DD") from None
+    if night.year not in NIGHT_YEARS:
+        raise _invalid(
+            name, f"a date from the years {NIGHT_YEARS[0]} to {NIGHT_YEARS[-1]}"
+        )
+    return night
 
 
 def _night_range(request: HttpRequest, default_nights: int) -> tuple[date, date]:
@@ -204,8 +213,8 @@ def _paging(request: HttpRequest) -> tuple[int, int]:
 def objects(request: HttpRequest) -> HttpResponse:
     """List recently forecast objects, or find one by ``diaObjectId``.
 
-    With ``dia_object_id``, the object is searched for over all history and
-    night range and paging are ignored. Otherwise objects with a settled
+    With ``dia_object_id``, the object is searched for over all history, so
+    a night range or paging beside it is refused. Otherwise objects with a settled
     outcome stored in the night range (the last 3 nights by default) are
     listed, newest outcome first.
 
@@ -214,9 +223,22 @@ def objects(request: HttpRequest) -> HttpResponse:
 
     Returns:
         The search result or the page of objects, with the total.
+
+    Raises:
+        ApiError: ``unsupported_parameter`` for a night range or paging
+            beside ``dia_object_id``; ``invalid_parameter`` for a value that
+            cannot be used.
     """
     wanted = request.GET.get("dia_object_id")
     if wanted is not None:
+        others = sorted(set(request.GET) - {"dia_object_id"})
+        if others:
+            raise ApiError(
+                "unsupported_parameter",
+                f"{', '.join(others)} cannot be given with dia_object_id, "
+                "which searches all history.",
+                params=others,
+            )
         return api_response(search_objects(_identifier(wanted, "dia_object_id")))
     from_night, to_night = _night_range(request, OBJECT_NIGHTS)
     limit, offset = _paging(request)
@@ -350,6 +372,7 @@ def night(request: HttpRequest, night_name: str) -> HttpResponse:
         {
             "definition": summary["definition"],
             "checked_at": summary["checked_at"],
+            "caveats": summary["caveats"],
             **summary["nights"][0],
         }
     )
