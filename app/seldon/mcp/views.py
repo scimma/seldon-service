@@ -21,6 +21,7 @@ from django.http.request import UnreadablePostError
 from seldon.mcp import protocol
 from seldon.mcp.projection import to_text
 from seldon.mcp.protocol import Message, RpcError
+from seldon.mcp.records import OK, record_call
 from seldon.mcp.tools import TOOLS, instructions
 
 logger = logging.getLogger("seldon.mcp")
@@ -188,6 +189,8 @@ def _answer(message: Message, per_request: bool) -> dict[str, Any]:
 def _call(params: dict[str, Any]) -> dict[str, Any]:
     """Run a tool.
 
+    The call is recorded, without who made it (``seldon.mcp.records``).
+
     Args:
         params: The request's parameters: the tool's ``name`` and its
             ``arguments``.
@@ -209,14 +212,16 @@ def _call(params: dict[str, Any]) -> dict[str, Any]:
         raise RpcError(protocol.INVALID_PARAMS, "arguments must be an object.")
     started = time.monotonic()
     outcome = tool.call(arguments)
+    seconds = time.monotonic() - started
+    record_call(tool, arguments, outcome, seconds)
     text = to_text(outcome.body)
     logger.info(
         "mcp tool call tool=%s outcome=%s results=%s characters=%d seconds=%.4f",
         tool.name,
-        outcome.code or "ok",
+        outcome.code or OK,
         outcome.results,
         len(text),
-        time.monotonic() - started,
+        seconds,
     )
     return {
         "content": [{"type": "text", "text": text}],

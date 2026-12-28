@@ -7,8 +7,9 @@ night and every night whose inputs changed since its summary was stored,
 newest first, until nothing is left or its time cap is reached; the next
 run continues from there. Only one run works at a time: a run that finds
 another holding the summary lock summarizes nothing, and the class scores
-have a lock of their own. A failure in either part does not stop the other;
-the command then exits with an error.
+have a lock of their own. Last it deletes the chat tools' call records that
+are past their retention. A failure in one part does not stop the others; the
+command then exits with an error.
 
 Only the consumer applies migrations, so a run that starts on a new image
 before the consumer has migrated would read tables or columns that do not
@@ -26,6 +27,7 @@ from typing import Any
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
+from seldon.mcp.records import delete_old_calls
 from seldon.models import NightSummary
 from seldon.read.class_store import refresh_class_scores
 from seldon.read.night_store import summarize_nights
@@ -75,7 +77,7 @@ class Command(BaseCommand):
             **options: The parsed options.
 
         Raises:
-            CommandError: If the class scores or a night failed, so the scheduled job's run shows
+            CommandError: If a part failed, so the scheduled job's run shows
                 as failed.
         """
         pending = unapplied_migrations()
@@ -103,8 +105,25 @@ class Command(BaseCommand):
             )
         if result.failed:
             problems.append(f"{result.failed} night(s) failed to summarize")
+        if not self._delete_old_calls():
+            problems.append("old tool call records could not be deleted")
         if problems:
             raise CommandError(f"{'; '.join(problems)}; see the log.")
+
+    def _delete_old_calls(self) -> bool:
+        """Delete the tool call records past their retention.
+
+        Returns:
+            Whether it ran without an error.
+        """
+        try:
+            deleted = delete_old_calls(timezone.now())
+        except Exception:
+            logger.exception("Deleting old tool call records failed")
+            return False
+        if deleted:
+            self.stdout.write(f"Old tool call records deleted: {deleted}")
+        return True
 
     def _refresh_scores(self, seconds: float) -> bool:
         """Refresh the class scores and report what was done.
