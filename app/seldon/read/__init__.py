@@ -19,15 +19,18 @@ import math
 import re
 from bisect import bisect_right
 from collections import defaultdict
-from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+
+from django.db.models import QuerySet
 
 from seldon.domain.intake.light_curve import LSST_ZERO_POINT
 from seldon.domain.intake.time_scales import TAI_MINUS_UTC_SECONDS
 from seldon.models import (
     NIGHT_START,
     Delivery,
+    Detection,
     HeadRefusal,
     OutcomeClaim,
     Product,
@@ -68,21 +71,61 @@ def parse_whole(text: str) -> int | None:
     return int(text)
 
 
-def enabled_at(
-    times: Sequence[datetime], states: Sequence[bool], when: datetime
-) -> bool:
-    """Say whether a deployment head was enabled at a moment.
+@dataclass
+class HeadTimeline:
+    """When a deployment head was enabled, and when it was retired.
 
-    Args:
+    Attributes:
         times: When each of its revisions took effect, oldest first.
         states: Whether each revision enabled it.
-        when: The moment.
+        retired_at: When its deployment was retired, or ``None``.
+    """
+
+    times: list[datetime] = field(default_factory=list)
+    states: list[bool] = field(default_factory=list)
+    retired_at: datetime | None = None
+
+    def owes(self, state: str, owed_at: datetime | None, released: bool) -> bool:
+        """Say whether the head owes a detection it has no claim for.
+
+        Args:
+            state: The detection's state.
+            owed_at: When the detection became owed, or ``None``.
+            released: Whether its light curve was released; such a
+                detection is never claimed.
+
+        Returns:
+            Whether the detection is owed, can still be claimed, and became
+            owed while the head was enabled and before it was retired.
+        """
+        if state != Detection.State.OWED or owed_at is None or released:
+            return False
+        if self.retired_at is not None and owed_at >= self.retired_at:
+            return False
+        in_effect = bisect_right(self.times, owed_at) - 1
+        return in_effect >= 0 and self.states[in_effect]
+
+
+def head_timelines(revisions: QuerySet) -> dict[tuple[int, str], HeadTimeline]:
+    """Read when deployment heads were enabled.
+
+    Args:
+        revisions: The head revisions to read, as a query.
 
     Returns:
-        What the revision in effect then said; false before the first.
+        The timeline of each (deployment id, head).
     """
-    in_effect = bisect_right(times, when) - 1
-    return in_effect >= 0 and states[in_effect]
+    timelines: dict[tuple[int, str], HeadTimeline] = defaultdict(HeadTimeline)
+    for deployment, head, effective_at, enabled, retired_at in revisions.order_by(
+        "effective_at", "pk"
+    ).values_list(
+        "deployment_id", "head", "effective_at", "enabled", "deployment__retired_at"
+    ):
+        timeline = timelines[(deployment, head)]
+        timeline.times.append(effective_at)
+        timeline.states.append(enabled)
+        timeline.retired_at = retired_at
+    return dict(timelines)
 
 
 def brokers_by(key: str, **filters: Any) -> dict[int, list[str]]:

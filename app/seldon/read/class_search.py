@@ -24,7 +24,14 @@ from seldon.models import (
     ModelDeployment,
     night_of,
 )
-from seldon.read import brokers_by, iso, mjd_to_utc, night_start, utc_to_mjd
+from seldon.read import (
+    brokers_by,
+    deployment_label,
+    iso,
+    mjd_to_utc,
+    night_start,
+    utc_to_mjd,
+)
 from seldon.read.caveats import describe_caveats, service_caveat
 from seldon.read.forecasts import object_forecasts
 from seldon.read.labels import UNCALIBRATED, alert_input, model_label
@@ -41,6 +48,13 @@ RANKING_CAVEAT = service_caveat(
     "Objects are ordered by an uncalibrated model score, which is "
     "neither the likelihood of the class nor a follow-up priority. Scores from "
     "different models cannot be compared.",
+)
+
+NO_SCORES_CAVEAT = service_caveat(
+    "no_scores_yet",
+    "No live model asked for has class scores yet, so nothing could be ranked "
+    "and the class name could not be checked. This says nothing about whether "
+    "such objects exist.",
 )
 
 PAST_PERIOD_CAVEAT = service_caveat(
@@ -167,8 +181,9 @@ def class_search(
 
     Raises:
         ApiError: ``service_unavailable`` until the scores are first built;
-            ``invalid_parameter`` for a model that is not live or a class
-            that no model asked for offers, with the choices.
+            ``invalid_parameter`` for a model that is not live, or a class
+            that none of the models with scores offers, with the choices.
+            When no model has scores yet, the answer is empty and says so.
     """
     state = ClassScoreState.objects.first()
     if state is None or not state.complete:
@@ -180,12 +195,18 @@ def class_search(
         )
     heads = _named_heads(class_heads(), package_name, package_version)
     offering = [(head, name) for head in heads if (name := head.offered(class_name))]
-    if not offering:
-        known = sorted({name for head in heads for name in head.classes})
+    known = sorted({name for head in heads for name in head.classes})
+    unscored = [head.label() for head in heads if not head.classes]
+    if known and not offering:
+        waiting = ", ".join(
+            deployment_label(m["model"]["name"], m["model"]["version"])
+            for m in unscored
+        )
         raise ApiError(
             "invalid_parameter",
             f"No live model asked for offers the class {class_name!r}. "
-            f"Known classes: {', '.join(known) or 'none yet'}.",
+            f"Known classes: {', '.join(known)}."
+            + (f" Not known yet, without scores: {waiting}." if waiting else ""),
             params=["class"],
             extra={"known_classes": known},
         )
@@ -200,7 +221,7 @@ def class_search(
         for entry in ranked["objects"]:
             number = entry["dia_object_id"]
             times_listed[number] = times_listed.get(number, 0) + 1
-    caveats = [RANKING_CAVEAT]
+    caveats = [RANKING_CAVEAT if known else NO_SCORES_CAVEAT]
     if to_night < night_of(timezone.now()):
         caveats.append(PAST_PERIOD_CAVEAT)
     return {
@@ -221,7 +242,7 @@ def class_search(
             for head in heads
             if head.classes and not head.offered(class_name)
         ],
-        "without_scores": [head.label() for head in heads if not head.classes],
+        "without_scores": unscored,
         "forecasts": object_forecasts([str(n) for n in times_listed], "forecasts"),
     }
 

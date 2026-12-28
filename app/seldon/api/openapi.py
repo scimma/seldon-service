@@ -138,7 +138,9 @@ ROUTES = {
         "Gives one list per live model that knows the class, by each object's "
         "latest scores, and the forecasts of every object listed. The order is "
         "by an uncalibrated model score, not by likelihood or follow-up "
-        "priority." + PER_PART,
+        "priority. It answers `service_unavailable` until the scores are first "
+        "built. When no model asked for has scores yet, `lists` is empty and a "
+        "caveat says so." + PER_PART,
         schemas.CLASS_SEARCH,
         nights=CLASS_SEARCH_NIGHTS,
         page=lambda: (

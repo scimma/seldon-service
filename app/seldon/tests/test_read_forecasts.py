@@ -225,7 +225,7 @@ class ObjectForecastsTests(TestCase):
     def test_owed_detection_no_worker_has_claimed_is_awaited(self) -> None:
         """Before a worker claims it, a detection owed under an enabled head
         counts as waiting; once its light curve is released it never will
-        be claimed, so no model covers it."""
+        be claimed, so no forecast is coming."""
         detection = self.make_object(1)
         HeadRevision.objects.create(
             deployment=self.live, head=CLASSES, enabled=True, effective_at=EPOCH
@@ -235,7 +235,7 @@ class ObjectForecastsTests(TestCase):
         Detection.objects.filter(pk=detection.pk).update(light_curve_released_at=STORED)
         (entry,) = lookup(1)
         self.assertEqual(entry["status"], "no_forecast")
-        self.assertIn("No enabled model", entry["message"])
+        self.assertIn("No model was run for it", entry["message"])
 
     def test_head_disabled_when_owed_is_not_awaited(self) -> None:
         """A head enabled only after the detection became owed does not

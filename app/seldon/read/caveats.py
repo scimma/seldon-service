@@ -52,6 +52,8 @@ SERVICE_CAVEATS = {
     "score, not by likelihood or follow-up priority.",
     "latest_scores_only": "The period ends before the current night, and an "
     "object scored again after it is not listed.",
+    "no_scores_yet": "No model asked for has class scores yet, so nothing was "
+    "ranked and the class name was not checked.",
     "partial_coverage": "The model covers only part of the period asked for.",
     "retired_models_only": "The results come from model releases no longer in use.",
     "later_detections_only": "The comparison covers only objects the brokers "

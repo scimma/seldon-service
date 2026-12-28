@@ -32,9 +32,9 @@ from seldon.models import (
     night_of,
 )
 from seldon.read import (
-    enabled_at,
     SETTLED,
     TAI_MINUS_UTC,
+    head_timelines,
     iso,
     mjd_to_utc,
     night_start,
@@ -259,37 +259,17 @@ def _outcomes_by_head(
         if detection_id in found:
             outcomes[(deployment_id, head)][detection_id] = SETTLED.get(state, "due")
 
-    timelines: dict[tuple[int, str], tuple[list[datetime], list[bool]]] = defaultdict(
-        lambda: ([], [])
-    )
-    retired_at: dict[int, datetime | None] = {}
     released = set(
         detections.filter(light_curve_released_at__isnull=False).values_list(
             "pk", flat=True
         )
     )
-    for deployment_id, head, effective_at, enabled, retired in revisions.order_by(
-        "deployment_id", "head", "effective_at", "pk"
-    ).values_list(
-        "deployment_id", "head", "effective_at", "enabled", "deployment__retired_at"
-    ):
-        times, states = timelines[(deployment_id, head)]
-        times.append(effective_at)
-        states.append(enabled)
-        retired_at[deployment_id] = retired
-    for key, (times, states) in timelines.items():
+    for key, timeline in head_timelines(revisions).items():
         claimed = outcomes[key]
-        retired = retired_at[key[0]]
         for detection_id, (_, state, owed_at) in found.items():
-            if (
-                state != Detection.State.OWED
-                or owed_at is None
-                or detection_id in claimed
-                or detection_id in released
-                or (retired is not None and owed_at >= retired)
+            if detection_id not in claimed and timeline.owes(
+                state, owed_at, detection_id in released
             ):
-                continue
-            if enabled_at(times, states, owed_at):
                 claimed[detection_id] = "due"
     return {key: value for key, value in outcomes.items() if value}
 

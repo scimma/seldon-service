@@ -16,7 +16,6 @@ payloads are read only for the products shown.
 import math
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Sequence
-from datetime import datetime
 from typing import Any
 
 from django.db.models import Q
@@ -34,7 +33,14 @@ from seldon.models import (
     RubinObject,
     night_of,
 )
-from seldon.read import FLUX_UNIT, brokers_by, enabled_at, iso, mjd_to_utc, parse_whole
+from seldon.read import (
+    FLUX_UNIT,
+    brokers_by,
+    head_timelines,
+    iso,
+    mjd_to_utc,
+    parse_whole,
+)
 from seldon.read.caveats import describe_caveats, service_caveat
 from seldon.read.labels import UNCALIBRATED, alert_input, model_label
 from seldon.read.links import flux_curve_url, object_links
@@ -258,17 +264,7 @@ def _awaiting(objects: Collection[int]) -> set[int]:
     if not objects:
         return set()
     live = Q(deployment__retired_at__isnull=True)
-    timelines: dict[tuple[int, str], tuple[list[datetime], list[bool]]] = defaultdict(
-        lambda: ([], [])
-    )
-    for deployment, head, effective_at, enabled in (
-        HeadRevision.objects.filter(live)
-        .order_by("effective_at", "pk")
-        .values_list("deployment", "head", "effective_at", "enabled")
-    ):
-        times, states = timelines[(deployment, head)]
-        times.append(effective_at)
-        states.append(enabled)
+    timelines = head_timelines(HeadRevision.objects.filter(live))
     claimed: dict[int, dict[tuple[int, str], str]] = defaultdict(dict)
     for detection, deployment, head, state in OutcomeClaim.objects.filter(
         live, detection__rubin_object__in=objects
@@ -278,17 +274,15 @@ def _awaiting(objects: Collection[int]) -> set[int]:
     owed = Detection.objects.filter(
         rubin_object__in=objects, state=Detection.State.OWED
     )
-    for pk, rubin_object, owed_at, released_at in owed.values_list(
-        "pk", "rubin_object", "owed_at", "light_curve_released_at"
+    for pk, rubin_object, state, owed_at, released_at in owed.values_list(
+        "pk", "rubin_object", "state", "owed_at", "light_curve_released_at"
     ):
-        if OutcomeClaim.State.DUE in claimed[pk].values():
+        if OutcomeClaim.State.DUE in claimed[pk].values() or any(
+            key not in claimed[pk]
+            and timeline.owes(state, owed_at, released_at is not None)
+            for key, timeline in timelines.items()
+        ):
             found.add(rubin_object)
-        elif released_at is None and owed_at is not None:
-            if any(
-                key not in claimed[pk] and enabled_at(times, states, owed_at)
-                for key, (times, states) in timelines.items()
-            ):
-                found.add(rubin_object)
     return found
 
 
@@ -355,7 +349,8 @@ def _entry(
         answer["message"] += (
             " Every attempt was refused or failed, as listed."
             if unsuccessful
-            else " No enabled model covered its detections."
+            else " No model was run for it: none was enabled when its detections "
+            "became due, or they were no longer due when one could run."
         )
     return answer | {
         "qualifying_event": marked_event(qualifying_event_of(obj)),

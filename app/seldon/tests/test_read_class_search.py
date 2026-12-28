@@ -18,6 +18,7 @@ from seldon.models import (
     RubinObject,
     night_of,
 )
+from seldon.read import class_store
 from seldon.read.class_search import class_search
 from seldon.read.class_store import refresh_class_scores
 from seldon.tests.test_alert_report import (
@@ -290,11 +291,7 @@ class ClassSearchTests(TestCase):
         self.score(1, SNIIn=0.6, SNIa=0.4)
         retired = make_deployment("0.9.0", retired=True)
         self.score(2, retired, SNIIn=0.9, SNIa=0.1)
-        ModelDeployment.objects.filter(pk=self.modular.pk).update(
-            declaration={
-                "heads": [{"name": CLASSES, "output_kind": "class_probabilities"}]
-            }
-        )
+        self.declare_classes(self.modular)
 
         found = self.search()
 
@@ -326,6 +323,52 @@ class ClassSearchTests(TestCase):
         self.assertEqual(body["code"], "service_unavailable")
         self.assertIs(body["retryable"], True)
         self.assertEqual(body["retry_after_seconds"], 300)
+
+    def test_partly_built_scores_are_unavailable(self) -> None:
+        """A first build stopped by its time cap gives no ranking either."""
+        self.score(1, SNIIn=0.6, SNIa=0.4)
+        self.score(2, SNIIn=0.7, SNIa=0.3)
+        with mock.patch.object(class_store, "BATCH_PRODUCTS", 1):
+            refresh_class_scores(NOW, timedelta(0))
+        with self.assertRaises(ApiError) as caught:
+            class_search("SNIIn", FIRST, LAST, 10)
+
+        self.assertEqual(caught.exception.code, "service_unavailable")
+
+    def declare_classes(self, deployment: ModelDeployment) -> None:
+        """Make a deployment declare a class head.
+
+        Args:
+            deployment: The deployment.
+        """
+        ModelDeployment.objects.filter(pk=deployment.pk).update(
+            declaration={
+                "heads": [{"name": CLASSES, "output_kind": "class_probabilities"}]
+            }
+        )
+
+    def test_class_is_not_refused_when_no_model_has_scores(self) -> None:
+        """With only unscored models, all live ones or the one named, the
+        answer is empty, names them and says the class is unchecked."""
+        self.declare_classes(self.modular)
+
+        everyone = self.search()
+        self.score(1, SNIIn=0.6, SNIa=0.4)
+        named = self.search(package_name=MODULAR)
+
+        for found in (everyone, named):
+            self.assertEqual((found["lists"], found["forecasts"]), ([], []))
+            (waiting,) = found["without_scores"]
+            self.assertEqual(waiting["model"]["name"], MODULAR)
+            self.assertEqual(found["caveats"][0]["code"], "no_scores_yet")
+
+    def test_refusal_names_the_models_without_scores(self) -> None:
+        """A class the scored model lacks is refused, and the message says
+        whose classes are not known yet."""
+        self.score(1, SNIIn=0.6, SNIa=0.4)
+        self.declare_classes(self.modular)
+
+        self.assertIn(f"without scores: {MODULAR} 1.0.0", str(self.refusal("TDE")))
 
     def test_ties_keep_one_order_across_pages(self) -> None:
         """Equal scores go by later observation, then by identifier, so

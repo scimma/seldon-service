@@ -53,7 +53,10 @@ ERROR_CODES = {
         "the service allows at once; retry after the time given.",
     ),
     "service_unavailable": ErrorCode(
-        503, True, "The service database is unavailable; retry later."
+        503,
+        True,
+        "Something the answer needs, the database or the first build of the "
+        "class scores, is not available yet; retry after the time given.",
     ),
     "internal_error": ErrorCode(500, False, "The service failed."),
 }

@@ -167,6 +167,20 @@ class RefreshTests(TestCase):
         self.assertEqual(ClassScore.objects.get().dia_source_id, 32)
         self.assertEqual(ClassScoreState.objects.get().refreshed_at, NOW)
 
+    def test_watermark_stays_below_the_first_unsettled_product(self) -> None:
+        """A later batch that looks settled does not carry the watermark
+        past a product that is not."""
+        first = self.store(self.early)
+        recent = self.store(self.late)
+        Product.objects.filter(pk=recent.pk).update(stored_at=timezone.now())
+        self.store(make_detection(self.obj, 33, at("2026-11-14 04:00:00")))
+
+        with mock.patch.object(class_store, "BATCH_PRODUCTS", 1):
+            refresh_class_scores(NOW, CAP)
+
+        self.assertEqual(ClassScore.objects.get().dia_source_id, 33)
+        self.assertEqual(ClassScoreState.objects.get().watermark, first.pk)
+
     def test_later_backlog_does_not_look_current(self) -> None:
         """After a complete build, a run stopped by its cap keeps the
         earlier refresh time."""

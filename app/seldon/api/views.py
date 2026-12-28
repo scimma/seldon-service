@@ -115,6 +115,22 @@ def _required_text(request: HttpRequest, name: str) -> str:
     return value
 
 
+def _optional_text(request: HttpRequest, name: str) -> str | None:
+    """Read a query parameter that may be left out but not be empty.
+
+    Args:
+        request: The request.
+        name: The parameter's name.
+
+    Returns:
+        Its value, or ``None`` when it is not given.
+
+    Raises:
+        ApiError: If it is given and empty.
+    """
+    return _required_text(request, name) if name in request.GET else None
+
+
 def _night(value: str, name: str) -> date:
     """Read a night's name.
 
@@ -484,8 +500,8 @@ def ranked_objects(request: HttpRequest) -> HttpResponse:
             to_night,
             limit,
             offset,
-            package_name=request.GET.get("package_name") or None,
-            package_version=request.GET.get("package_version") or None,
+            package_name=_optional_text(request, "package_name"),
+            package_version=_optional_text(request, "package_version"),
             include_sparse=_flag(request, "include_sparse"),
         )
     )

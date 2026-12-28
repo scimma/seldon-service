@@ -97,6 +97,12 @@ class ClassSearchEndpointTests(TestCase):
         self.assertEqual((body["limit"], body["offset"]), (10, 0))
         self.assertEqual(body["lists"][0]["sparse_left_out"], 1)
 
+    def test_empty_model_name_is_refused(self) -> None:
+        """A name left blank does not widen the search to every model."""
+        for name in ("package_name", "package_version"):
+            with self.subTest(name):
+                self.assertEqual(self.search(400, **{name: ""})["param"], name)
+
     def test_offset_gives_the_next_of_each_list(self) -> None:
         """One object per page: the second page has the second object."""
         body = self.search(limit="1", offset="1")
