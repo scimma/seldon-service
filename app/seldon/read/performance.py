@@ -28,8 +28,8 @@ def model_performance(from_night: date, to_night: date) -> dict[str, Any]:
     Returns:
         The period; the comparison, per compared model and band, and head to
         head when there are two; the live flux models that it leaves out;
-        the figures of each night; their totals over the nights that are
-        stored; and the caveats of both.
+        the figures of each night; their totals, of alerts over every night
+        and of the rest over the nights that are stored; and the caveats of both.
     """
     comparison = stored_comparison(from_night, to_night, limit=0, offset=0)
     nights = nightly_summary(from_night, to_night)

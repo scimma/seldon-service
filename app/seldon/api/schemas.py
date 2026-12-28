@@ -1257,8 +1257,9 @@ SERVICE = response(
                     },
                 ),
                 "heavy_requests_at_once": whole(
-                    "Number of class searches and lookups of several objects that "
-                    "run at once, for all callers together.",
+                    "Number of class searches, REST lookups of several objects, "
+                    "and chat lookups and performance reports that run at once, "
+                    "for all callers together.",
                     2,
                 ),
                 "request_budget_seconds": number(

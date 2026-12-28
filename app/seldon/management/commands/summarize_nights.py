@@ -8,8 +8,8 @@ newest first, until nothing is left or its time cap is reached; the next
 run continues from there. Only one run works at a time: a run that finds
 another holding the summary lock summarizes nothing, and the class scores
 have a lock of their own. Last it deletes the chat tools' call records that
-are past their retention. A failure in one part does not stop the others; the
-command then exits with an error.
+are past their retention. A failed night or class-score refresh does not stop the
+rest; the command then exits with an error.
 
 Only the consumer applies migrations, so a run that starts on a new image
 before the consumer has migrated would read tables or columns that do not

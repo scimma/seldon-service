@@ -73,7 +73,7 @@ makes no sense stops the process at startup, naming the variable.
 | `SELDON_MCP_MAX_NIGHTS` | 31 | Longest night range in chat. |
 | `SELDON_MCP_RESULT_MAX_CHARACTERS` | 140000 | Most characters in one chat answer, at least 20000. Claude cuts off at about 150000. |
 | `SELDON_API_PAGE_MAX` | 200 | Largest page of a REST list, at least 100. |
-| `SELDON_HEAVY_REQUEST_LIMIT` | 2 | Class searches, lookups of several objects and chat performance reports that may run at once, REST and chat together. Keep it below `GUNICORN_WORKERS`, so that a worker is left for the pages. |
+| `SELDON_HEAVY_REQUEST_LIMIT` | 2 | Class searches, REST lookups of several objects, and chat lookups and performance reports that may run at once. Keep it below `GUNICORN_WORKERS`, so that a worker is left for the pages. |
 | `SELDON_TOOL_CALL_RECORDING` | true | Whether chat tool calls are recorded. |
 | `SELDON_TOOL_CALL_RETENTION_DAYS` | 90 | Days a record is kept, at least 31. Set it on the `summarize_nights` job, which deletes the old ones, and on the web server, whose `/connect` page states it. |
 

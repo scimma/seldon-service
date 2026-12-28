@@ -45,8 +45,8 @@ and publishes the images (see `docs/guides/releasing.md`).
   brokers and their cuts, the limits in force and what SELDON does not answer.
 - `GET /api/v0/openapi.json` describes every route, parameter, response
   member and code.
-- Class searches and lookups of several objects share a cap on how many run at
-  once (`SELDON_HEAVY_REQUEST_LIMIT`). Over it the answer is `503 busy` with
+- Class searches, REST lookups of several objects, and the chat tools that read
+  forecasts share a cap on how many run at once (`SELDON_HEAVY_REQUEST_LIMIT`). Over it the answer is `503 busy` with
   `Retry-After`.
 - Chat assistants can use SELDON over MCP at `/mcp`, without signing in. Four
   read-only tools look objects up, find the top objects of a class, report how

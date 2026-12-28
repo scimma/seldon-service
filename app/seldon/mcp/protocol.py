@@ -9,8 +9,8 @@ Two sets of rules are served at one address:
 * the versions before it, which open with ``initialize``.
 
 A request whose ``_meta`` or version header names a version is served by that
-version's rules; one that names none is an older client's. Nothing is
-remembered between requests: no session is issued.
+version's rules; one that names none is an older client's, unless it asks for
+``server/discover``, which only the newer version has. Nothing is remembered between requests: no session is issued.
 """
 
 import base64
@@ -157,9 +157,8 @@ def check_version(message: Message, headers: Mapping[str, str]) -> bool:
     header = headers.get(VERSION_HEADER)
     named = meta.get(VERSION_KEY)
     if VERSION_KEY not in meta and message.method != "server/discover":
-        if header is None or header in HANDSHAKE_VERSIONS:
-            return False
-        if message.method == "initialize":
+        older = header is None or header in HANDSHAKE_VERSIONS
+        if older or message.method == "initialize":
             return False
         if header not in SUPPORTED_VERSIONS:
             raise _unsupported(header)

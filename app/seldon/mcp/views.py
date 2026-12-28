@@ -98,7 +98,8 @@ def _body(request: HttpRequest) -> Any:
         The decoded JSON.
 
     Raises:
-        RpcError: If it is not JSON, too large or was cut off.
+        RpcError: If it is not JSON or not sent as JSON, is too large or was
+            cut off.
     """
     if request.content_type != "application/json":
         raise RpcError(
@@ -154,7 +155,8 @@ def _answer(message: Message, per_request: bool) -> dict[str, Any]:
         The result.
 
     Raises:
-        RpcError: For a method or tool that does not exist.
+        RpcError: For a method or tool that does not exist, or arguments that
+            are not an object.
     """
     cache = {"ttlMs": CACHE_MILLISECONDS, "cacheScope": "public"} if per_request else {}
     if message.method == "tools/list":

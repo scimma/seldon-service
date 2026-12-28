@@ -93,9 +93,9 @@ def _kept(value: Any) -> Any:
         text Postgres cannot store.
     """
     text = to_text(value)
-    if len(text) <= ARGUMENT_MAX_CHARACTERS and "\\u0000" not in text:
-        if _storable(text) == text:
-            return value
+    storable = "\\u0000" not in text and _storable(text) == text
+    if storable and len(text) <= ARGUMENT_MAX_CHARACTERS:
+        return value
     return _storable(text[:ARGUMENT_MAX_CHARACTERS])
 
 

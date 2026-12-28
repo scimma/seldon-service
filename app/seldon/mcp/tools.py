@@ -1,14 +1,15 @@
 """The four tools a chat assistant can call.
 
-Each answers a question a researcher asks, reads through the function its
-REST route uses and under the same guard, and gives the REST answer
-shortened for a chat (``projection``). The limits in the descriptions are
-the settings in force.
+Each answers a question a researcher asks, reads through the functions the
+REST routes use and under the same guard, and gives their answer shortened
+for a chat (``projection``). The performance tool joins two routes' reads.
+The limits in the descriptions are the settings in force.
 """
 
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
 from django.conf import settings
@@ -168,7 +169,7 @@ def _text(arguments: Arguments, name: str) -> str | None:
     return value
 
 
-def _period(arguments: Arguments, default_nights: int) -> tuple[Any, Any]:
+def _period(arguments: Arguments, default_nights: int) -> tuple[date, date]:
     """Read the period arguments.
 
     Args:
@@ -229,6 +230,18 @@ def _lookup_url(identifiers: list[str]) -> str:
     return site_url("/api/v0/forecasts", {"dia_object_ids": ",".join(valid[:most])})
 
 
+def _rest_of(gone: list[dict[str, Any]]) -> str:
+    """Give the REST request for the entries an answer had no room for.
+
+    Args:
+        gone: The entries.
+
+    Returns:
+        The address.
+    """
+    return _lookup_url([entry["dia_object_id"] for entry in gone])
+
+
 def _get_object_forecasts(arguments: Arguments) -> Outcome:
     """Answer ``get_object_forecasts``.
 
@@ -275,7 +288,7 @@ def _get_object_forecasts(arguments: Arguments) -> Outcome:
         body,
         "results",
         limits.mcp_result_max_characters,
-        rest=lambda gone: _lookup_url([entry["dia_object_id"] for entry in gone]),
+        rest=_rest_of,
         priority=lambda entry: entry["index"],
     )
     return Outcome(body, results=len(body["results"]))
@@ -358,7 +371,7 @@ def _find_top_objects(arguments: Arguments) -> Outcome:
         body,
         "forecasts",
         limits.mcp_result_max_characters,
-        rest=lambda gone: _lookup_url([entry["dia_object_id"] for entry in gone]),
+        rest=_rest_of,
         priority=lambda entry: best[entry["dia_object_id"]],
     )
     return Outcome(body, results=listed)
