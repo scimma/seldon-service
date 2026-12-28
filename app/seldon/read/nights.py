@@ -41,6 +41,7 @@ from seldon.read import (
     percentile_value,
     utc_to_mjd,
 )
+from seldon.read.caveats import service_caveat
 
 #: Detection states counted in coverage: owed, or qualified too late.
 COVERED_STATES = (Detection.State.OWED, Detection.State.MISSED)
@@ -877,12 +878,12 @@ def nightly_summary(from_night: date, to_night: date) -> dict[str, Any]:
         night += timedelta(days=1)
     pending = [entry["night"] for entry in nights if entry["pending"]]
     caveats = [
-        {
-            "code": "nights_pending",
-            "message": "Only alert counts are given for these nights, whose "
-            f"other figures are not stored yet: {', '.join(pending)}.",
-            "detail": {"nights": pending},
-        }
+        service_caveat(
+            "nights_pending",
+            "Only alert counts are given for these nights, whose other "
+            f"figures are not stored yet: {', '.join(pending)}.",
+            nights=pending,
+        )
     ]
     return {
         "definition": NIGHTLY_SUMMARY_DEFINITION,

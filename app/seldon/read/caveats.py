@@ -2,7 +2,8 @@
 
 A model package attaches a caveat as a code with structured details; the
 service writes the message a person reads. A code from outside the model
-contract's vocabulary is passed on as given, with a general message.
+contract's vocabulary is passed on as given, with a general message. The
+service attaches caveats of its own too, whose codes are listed here.
 """
 
 from collections.abc import Iterable
@@ -43,6 +44,43 @@ UNKNOWN_MESSAGE = (
     "The model package attached this caveat; its code is not one the service "
     "has a description for."
 )
+
+
+#: The caveats the service itself attaches to an answer, and what each means.
+SERVICE_CAVEATS = {
+    "uncalibrated_ranking": "Objects are ordered by an uncalibrated model "
+    "score, not by likelihood or follow-up priority.",
+    "latest_scores_only": "The period ends before the current night, and an "
+    "object scored again after it is not listed.",
+    "partial_coverage": "The model covers only part of the period asked for.",
+    "retired_models_only": "The results come from model releases no longer in use.",
+    "later_detections_only": "The comparison covers only objects the brokers "
+    "delivered again after the forecast.",
+    "comparison_building": "The comparison is still being built and has no "
+    "figures yet.",
+    "nights_pending": "Some nights' figures are not stored yet.",
+    "brokers_not_listed": "This deployment does not say which brokers it reads.",
+}
+
+
+def service_caveat(code: str, message: str, **detail: Any) -> dict[str, Any]:
+    """Build a caveat of the service's own.
+
+    Args:
+        code: A code of ``SERVICE_CAVEATS``.
+        message: What a person should know, about this answer.
+        **detail: Structured facts behind it.
+
+    Returns:
+        The caveat's code, message and detail.
+
+    Raises:
+        KeyError: If the code is not in the table, from which the API's
+            document lists the codes.
+    """
+    if code not in SERVICE_CAVEATS:
+        raise KeyError(code)
+    return {"code": code, "message": message, "detail": detail}
 
 
 def _readable(value: Any) -> Any:

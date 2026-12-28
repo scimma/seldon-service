@@ -28,7 +28,9 @@ from seldon.api.errors import ApiError
 from seldon.api.guard import api_endpoint, api_response
 from seldon.models import night_of
 from seldon.read import parse_whole
+from seldon.read.class_search import CLASS_SEARCH_NIGHTS, class_search
 from seldon.read.comparison import stored_comparison
+from seldon.read.forecasts import object_forecasts
 from seldon.read.nights import nightly_summary
 from seldon.read.objects import (
     forecast_grid,
@@ -36,6 +38,7 @@ from seldon.read.objects import (
     recent_objects,
     search_objects,
 )
+from seldon.read.service import service_description
 
 #: Nights the object list covers by default: the last 3.
 OBJECT_NIGHTS = 3
@@ -187,11 +190,15 @@ def _count(request: HttpRequest, name: str, default: int) -> int:
     return number
 
 
-def _paging(request: HttpRequest) -> tuple[int, int]:
+def _paging(
+    request: HttpRequest, default: int = DEFAULT_LIMIT, most: int | None = None
+) -> tuple[int, int]:
     """Read a list's page.
 
     Args:
         request: The request.
+        default: The page size when the request gives none.
+        most: The largest page size; ``api_page_max`` by default.
 
     Returns:
         The page size and the offset.
@@ -200,11 +207,31 @@ def _paging(request: HttpRequest) -> tuple[int, int]:
         ApiError: If either is not a non-negative integer, or the page is
             over the largest allowed.
     """
-    limit = _count(request, "limit", DEFAULT_LIMIT)
-    most = settings.API_LIMITS.api_page_max
+    limit = _count(request, "limit", default)
+    if most is None:
+        most = settings.API_LIMITS.api_page_max
     if limit > most:
         raise _invalid("limit", f"at most {most}")
     return limit, _count(request, "offset", 0)
+
+
+def _flag(request: HttpRequest, name: str) -> bool:
+    """Read a true-or-false parameter, false when it is missing.
+
+    Args:
+        request: The request.
+        name: The parameter's name.
+
+    Returns:
+        The value.
+
+    Raises:
+        ApiError: If it is neither ``true`` nor ``false``.
+    """
+    value = request.GET.get(name, "false")
+    if value not in ("true", "false"):
+        raise _invalid(name, "true or false")
+    return value == "true"
 
 
 @api_endpoint(("dia_object_id", "from_night", "to_night", "limit", "offset"))
@@ -374,6 +401,98 @@ def night(request: HttpRequest, night_name: str) -> HttpResponse:
             **summary["nights"][0],
         }
     )
+
+
+@api_endpoint(
+    ("dia_object_ids",),
+    heavy=lambda request: "," in request.GET.get("dia_object_ids", ""),
+)
+def forecasts(request: HttpRequest) -> HttpResponse:
+    """Give the status and forecasts of one or several objects.
+
+    Args:
+        request: The request, with comma-separated ``dia_object_ids``.
+
+    Returns:
+        One entry per identifier, in the order given.
+
+    Raises:
+        ApiError: ``invalid_parameter`` when there are none or more than a
+            lookup may hold. An identifier that cannot be read fails only
+            its own entry.
+    """
+    inputs = _required_text(request, "dia_object_ids").split(",")
+    most = settings.API_LIMITS.api_lookup_max_objects
+    if len(inputs) > most:
+        raise _invalid("dia_object_ids", f"at most {most} identifiers")
+    return api_response(
+        {
+            "results": object_forecasts(
+                [text.strip() for text in inputs], "dia_object_ids"
+            )
+        }
+    )
+
+
+@api_endpoint(
+    (
+        "class",
+        "package_name",
+        "package_version",
+        "from_night",
+        "to_night",
+        "limit",
+        "offset",
+        "include_sparse",
+    ),
+    heavy=lambda request: True,
+)
+def ranked_objects(request: HttpRequest) -> HttpResponse:
+    """Rank objects by each live model's score for a class.
+
+    Args:
+        request: The request, naming the ``class``.
+
+    Returns:
+        One ranked list per live model, over the last 14 nights by default,
+        and the forecasts of the objects listed.
+
+    Raises:
+        ApiError: ``invalid_parameter`` for a value that cannot be used, a
+            class or a model that is not known; ``service_unavailable``
+            until the scores are first built.
+    """
+    limits = settings.API_LIMITS
+    name = _required_text(request, "class")
+    from_night, to_night = _night_range(request, CLASS_SEARCH_NIGHTS)
+    limit, offset = _paging(
+        request, limits.api_class_search_default, limits.api_class_search_max
+    )
+    return api_response(
+        class_search(
+            name,
+            from_night,
+            to_night,
+            limit,
+            offset,
+            package_name=request.GET.get("package_name") or None,
+            package_version=request.GET.get("package_version") or None,
+            include_sparse=_flag(request, "include_sparse"),
+        )
+    )
+
+
+@api_endpoint()
+def service(request: HttpRequest) -> HttpResponse:
+    """Describe the service: models, brokers, limits, what it cannot answer.
+
+    Args:
+        request: The request.
+
+    Returns:
+        The description.
+    """
+    return api_response(service_description())
 
 
 @api_endpoint(None)

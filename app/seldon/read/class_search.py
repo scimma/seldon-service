@@ -26,7 +26,7 @@ from seldon.models import (
     night_of,
 )
 from seldon.read import iso, mjd_to_utc, night_start, utc_to_mjd
-from seldon.read.caveats import describe_caveats
+from seldon.read.caveats import describe_caveats, service_caveat
 from seldon.read.forecasts import object_forecasts
 from seldon.read.labels import UNCALIBRATED, alert_input, model_label
 
@@ -34,21 +34,22 @@ from seldon.read.labels import UNCALIBRATED, alert_input, model_label
 #: run of the scheduled job.
 BUILD_RETRY_SECONDS = 300
 
-RANKING_CAVEAT = {
-    "code": "uncalibrated_ranking",
-    "message": "Objects are ordered by an uncalibrated model score, which is "
+#: Nights a search covers when the caller names no period: the last 14.
+CLASS_SEARCH_NIGHTS = 14
+
+RANKING_CAVEAT = service_caveat(
+    "uncalibrated_ranking",
+    "Objects are ordered by an uncalibrated model score, which is "
     "neither the likelihood of the class nor a follow-up priority. Scores from "
     "different models cannot be compared.",
-    "detail": {},
-}
+)
 
-PAST_PERIOD_CAVEAT = {
-    "code": "latest_scores_only",
-    "message": "The period ends before the current night. Only each object's "
+PAST_PERIOD_CAVEAT = service_caveat(
+    "latest_scores_only",
+    "The period ends before the current night. Only each object's "
     "latest scores are ranked, so an object scored in the period and again "
     "after it is not listed.",
-    "detail": {},
-}
+)
 
 
 @dataclass(frozen=True)
@@ -300,12 +301,12 @@ def _ranked(
     caveats = []
     if covers_from is not None and covers_from > from_night:
         caveats.append(
-            {
-                "code": "partial_coverage",
-                "message": f"This model covers only the nights from {covers_from}, "
-                "later than the start of the period.",
-                "detail": {"covers_from_night": covers_from.isoformat()},
-            }
+            service_caveat(
+                "partial_coverage",
+                f"This model covers only the nights from {covers_from}, later "
+                "than the start of the period.",
+                covers_from_night=covers_from.isoformat(),
+            )
         )
     return {
         **head.label(),

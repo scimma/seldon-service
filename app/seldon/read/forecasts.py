@@ -35,7 +35,7 @@ from seldon.models import (
     night_of,
 )
 from seldon.read import FLUX_UNIT, iso, mjd_to_utc, parse_whole
-from seldon.read.caveats import describe_caveats
+from seldon.read.caveats import describe_caveats, service_caveat
 from seldon.read.labels import UNCALIBRATED, alert_input, model_label
 from seldon.read.links import flux_curve_url, object_links
 from seldon.read.objects import (
@@ -61,12 +61,11 @@ STATUSES = {
 }
 
 #: The caveat on an entry answered from releases no longer in use.
-RETIRED_CAVEAT = {
-    "code": "retired_models_only",
-    "message": "No live model has an outcome for this object; these results "
-    "come from model releases that are no longer in use.",
-    "detail": {},
-}
+RETIRED_CAVEAT = service_caveat(
+    "retired_models_only",
+    "No live model has an outcome for this object; these results come from "
+    "model releases that are no longer in use.",
+)
 
 
 def object_forecasts(inputs: Sequence[str], param: str) -> list[dict[str, Any]]:

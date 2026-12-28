@@ -31,6 +31,7 @@ from seldon.models import (
     ModelDeployment,
 )
 from seldon.read import FLUX_UNIT, deployment_label, iso, mjd_to_utc
+from seldon.read.caveats import service_caveat
 from seldon.read.labels import alert_input, model_label
 
 COMPARISON_DEFINITION = (
@@ -102,7 +103,7 @@ def stored_comparison(
         "definition": COMPARISON_DEFINITION,
         "note": SAMPLE_NOTE,
         "caveats": [
-            {"code": "later_detections_only", "message": SAMPLE_NOTE, "detail": {}}
+            service_caveat("later_detections_only", SAMPLE_NOTE),
         ],
         "from_night": None if from_night is None else from_night.isoformat(),
         "to_night": None if to_night is None else to_night.isoformat(),
@@ -116,12 +117,11 @@ def stored_comparison(
     }
     if building:
         result["caveats"].append(
-            {
-                "code": "comparison_building",
-                "message": "The comparison is still being built, so no rows or "
-                "figures are given yet; ask again in a few minutes.",
-                "detail": {},
-            }
+            service_caveat(
+                "comparison_building",
+                "The comparison is still being built, so no rows or figures "
+                "are given yet; ask again in a few minutes.",
+            )
         )
         return result
     in_range = models.Q()
