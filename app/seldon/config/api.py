@@ -56,8 +56,9 @@ class ApiSettings(BaseSettings):
             150,000.
         api_page_max: Largest page of a list; the Comparison page asks for
             100 rows, so it cannot be smaller.
-        heavy_request_limit: Class searches and lookups of several objects
-            that may run at once, REST and chat together.
+        heavy_request_limit: Class searches, lookups of several objects and
+            chat performance reports that may run at once, REST and chat
+            together.
         tool_call_retention_days: Days a chat tool call's record is kept.
         tool_call_recording: Whether chat tool calls are recorded.
         described_brokers: The brokers in use, comma-separated, for the

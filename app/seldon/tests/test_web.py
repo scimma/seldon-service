@@ -17,6 +17,7 @@ from django.contrib.staticfiles.storage import staticfiles_storage
 from django.core.management import call_command
 from django.test import TestCase, override_settings
 
+from seldon.config.api import ApiSettings
 from seldon.models import RubinObject
 
 #: A real-sized ``diaObjectId``, above what a JavaScript number holds exactly.
@@ -32,12 +33,13 @@ PAGES = (
 )
 
 #: The links every page's header carries: Home, Objects, Forecast vs later
-#: data, Nights and Team.
+#: data, Nights, Connect and Team.
 NAV_LINKS = (
     'href="/"',
     'href="/objects"',
     'href="/comparison"',
     'href="/nights"',
+    'href="/connect"',
     'href="/team"',
 )
 
@@ -132,7 +134,12 @@ class PageTests(TestCase):
         """No page loads a script, image, stylesheet or font from another
         host: everything a browser fetches comes from the service. Links to
         other sites, such as the footer's, are allowed."""
-        paths = [path for path, _, _ in PAGES] + ["/", "/team", "/objects/999"]
+        paths = [path for path, _, _ in PAGES] + [
+            "/",
+            "/connect",
+            "/team",
+            "/objects/999",
+        ]
         for path in paths:
             with self.subTest(path=path):
                 html = self.client.get(path).content.decode()
@@ -155,6 +162,28 @@ class PageTests(TestCase):
         ):
             with self.subTest(html=html):
                 self.assertNotEqual(LOADED_FROM_ANOTHER_HOST.findall(html), [])
+
+    def test_connect_page_gives_the_address(self) -> None:
+        """The page shows the address built from the setting, how long calls
+        are recorded, the preview status, and links the API's document."""
+        limits = ApiSettings(
+            public_base_url="https://seldon.example.org/", tool_call_retention_days=45
+        )
+        with override_settings(API_LIMITS=limits), self.assertNumQueries(0):
+            response = self.client.get("/connect")
+
+        self.assertContains(response, "<code>https://seldon.example.org/mcp</code>")
+        self.assertContains(response, "deleted after 45 days")
+        self.assertContains(response, "This interface is a preview")
+        self.assertContains(response, 'href="/api/v0/openapi.json"')
+
+    def test_connect_page_when_nothing_is_recorded(self) -> None:
+        """With recording off the page does not claim that calls are kept."""
+        with override_settings(API_LIMITS=ApiSettings(tool_call_recording=False)):
+            response = self.client.get("/connect")
+
+        self.assertContains(response, "Tool calls are not being recorded")
+        self.assertNotContains(response, "SELDON keeps the time")
 
     def test_health_and_api_routes_still_answer(self) -> None:
         """Mounting the pages at the root leaves ``/healthz`` and the API in

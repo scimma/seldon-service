@@ -1,0 +1,53 @@
+{% extends "web/base.html" %}
+{% block title %}Connect an assistant{% endblock %}
+{% block content %}
+    <h1>Ask SELDON from Claude or ChatGPT</h1>
+    <p class="note">This interface is a preview: its tools, its answers and the data behind them may still change.</p>
+    <p>Connect SELDON to your chat assistant once, then ask about its forecasts in plain words. The assistant reads the stored forecasts through SELDON's MCP address. It can change nothing, and there is no account to make or password to give.</p>
+    <p>The address to connect:</p>
+    <p class="address"><code>{{ connector_url }}</code></p>
+
+    <h2>Claude</h2>
+    <p>Custom connectors work on every Claude plan; the Free plan allows one. On a Team or Enterprise plan an owner adds the connector first, under Organization settings, Connectors, and you then start at step 6.</p>
+    <ol>
+      <li>Open <a href="https://claude.ai/customize/connectors">claude.ai/customize/connectors</a>.</li>
+      <li>Click <strong>+ Add</strong>, then <strong>Add custom connector</strong>.</li>
+      <li>Paste the address above, click <strong>Continue</strong>, and name the connector SELDON.</li>
+      <li>Under <strong>Sign-in method</strong>, choose <strong>No sign-in</strong>.</li>
+      <li>Click <strong>Add</strong>.</li>
+      <li>On a Team or Enterprise plan, find SELDON on the connectors page and click <strong>Connect</strong>.</li>
+      <li>In a chat, click <strong>+</strong>, then <strong>Connectors</strong>, and turn SELDON on.</li>
+    </ol>
+    <p>Anthropic's <a href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">help page on custom connectors</a> has the current steps if a screen looks different.</p>
+
+    <h2>ChatGPT</h2>
+    <p>OpenAI documents custom MCP servers for ChatGPT Business, Enterprise and Edu, in ChatGPT on the web. Your workspace's administrator may have to add SELDON or allow you to.</p>
+    <ol>
+      <li>Open <a href="https://chatgpt.com/plugins">chatgpt.com/plugins</a>.</li>
+      <li>Click the plus button, then <strong>Add custom MCP server</strong>.</li>
+      <li>Enter the name SELDON and, under <strong>Connection</strong>, the address above.</li>
+      <li>For authentication, choose <strong>No authentication</strong>.</li>
+      <li>Read the warning about custom servers and tick <strong>I understand and want to continue</strong>.</li>
+      <li>Click <strong>Create as a plugin</strong> and check that four tools are listed.</li>
+      <li>Install the plugin, start a new chat, type <strong>@</strong> and pick SELDON.</li>
+    </ol>
+    <p>OpenAI's <a href="https://help.openai.com/en/articles/12584461-developer-mode-and-mcp-apps-in-chatgpt">help page on custom MCP servers</a> has the current steps if a screen looks different.</p>
+
+    <h2>Questions to try</h2>
+    <ul>
+      <li>Find the diaObjectIds and the forecasts for the 10 objects with the highest SNIIn probability.</li>
+      <li>What does SELDON forecast for these diaObjectIds, and when is each expected to peak?</li>
+      <li>How well have SELDON's flux forecasts matched later data this month?</li>
+    </ul>
+    <p>Each model's class probabilities are uncalibrated scores: use them to rank objects within one model, not as the chance that an object belongs to the class, and not to compare one model with another.</p>
+
+    <h2 id="recorded">What is recorded</h2>
+{% if recording %}
+    <p>For each tool call SELDON keeps the time, the tool, the arguments the assistant sent (such as a class name or diaObjectIds), how many results it gave, whether it failed, and how long it took. The records are used to improve the tools and are deleted after {{ retention_days }} days. They do not say who asked: no name, network address or conversation is kept with them. Your conversation itself stays between you and the assistant's vendor, under its terms.</p>
+{% else %}
+    <p>Tool calls are not being recorded on this site. Your conversation itself stays between you and the assistant's vendor, under its terms.</p>
+{% endif %}
+
+    <h2>Programs</h2>
+    <p>A program or an agent can use the same data through the read-only REST API, also a preview. Its <a href="/api/v0/openapi.json">OpenAPI document</a> describes every route.</p>
+{% endblock %}

@@ -1,6 +1,6 @@
 """Views of the site's pages.
 
-Home is a page of text. Each data page renders a frame: the shared header
+Home and Connect are pages of text. Each data page renders a frame: the shared header
 and footer, a plain loading message, and the page's script, which fetches
 the read API and draws what it returns. The server reads the database only
 to answer an object page for an object never received with a 404.
@@ -10,10 +10,12 @@ import json
 import logging
 from pathlib import Path
 
+from django.conf import settings
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
 
 from seldon.read import parse_whole
+from seldon.read.links import site_url
 from seldon.read.objects import search_objects
 
 logger = logging.getLogger("seldon.web")
@@ -35,6 +37,28 @@ def home(request: HttpRequest) -> HttpResponse:
         The page.
     """
     return render(request, "web/home.html", {"active": "home"})
+
+
+def connect(request: HttpRequest) -> HttpResponse:
+    """Render the page that says how to connect a chat assistant.
+
+    Args:
+        request: The request.
+
+    Returns:
+        The page.
+    """
+    limits = settings.API_LIMITS
+    return render(
+        request,
+        "web/connect.html",
+        {
+            "active": "connect",
+            "connector_url": site_url("/mcp"),
+            "recording": limits.tool_call_recording,
+            "retention_days": limits.tool_call_retention_days,
+        },
+    )
 
 
 def objects(request: HttpRequest) -> HttpResponse:

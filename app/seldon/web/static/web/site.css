@@ -90,4 +90,6 @@ thead th { background: var(--panel); }
 .member-photo.placeholder { border: 1px solid var(--line); }
 .member h3 { margin-top: 0.5rem; }
 .member p { margin: 0; color: var(--muted); font-size: 0.9rem; }
+.address { padding: 0.75rem 1rem; background: var(--panel); overflow-x: auto; }
+.address code { font-size: 1.1rem; user-select: all; }
 .citation { padding-left: 1rem; border-left: 4px solid var(--line); }

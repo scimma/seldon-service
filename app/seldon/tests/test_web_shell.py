@@ -171,12 +171,13 @@ class HeaderFooterTests(TestCase):
 
     def test_header_has_no_api_note_and_footer_links_the_api(self) -> None:
         """The old header note about the API is gone; the footer links the
-        API's object list and says the API is a preview."""
+        API's document and the connect page, and says both are previews."""
         html = self.page()
 
         self.assertNotIn("Data from the unstable API", html)
         footer = html[html.index("<footer") :]
-        self.assertIn('href="/api/v0/objects"', footer)
+        self.assertIn('href="/api/v0/openapi.json"', footer)
+        self.assertIn('href="/connect"', footer)
         self.assertIn("preview", footer)
 
     def test_footer_support_issues_and_version(self) -> None:
@@ -204,7 +205,8 @@ class HeaderFooterTests(TestCase):
         self.assertIn('<span class="version">local</span>', html)
 
     def test_footer_has_no_privacy_link(self) -> None:
-        """No usage is recorded, so the footer links no privacy notice."""
+        """The connect page says what is recorded; there is no privacy notice
+        to link."""
         footer = self.page().split("<footer", 1)[1]
 
         self.assertNotIn("rivacy", footer)
@@ -259,14 +261,14 @@ class HomePageTests(TestCase):
         self.assertIn("SELDON: Supernova Explosions Learned by Deep ODE Networks", html)
         self.assertIn('href="https://github.com/skai-institute/seldon"', html)
         main = html.split("<main>", 1)[1].split("</main>", 1)[0]
-        self.assertIn('href="/api/v0/objects"', main)
+        self.assertIn('href="/api/v0/openapi.json"', main)
         self.assertIn("may still change", main)
 
     def test_home_describes_each_page(self) -> None:
         """Home links each page it describes."""
         main = self.client.get("/").content.decode().split("<main>", 1)[1]
 
-        for link in ("/objects", "/comparison", "/nights", "/team"):
+        for link in ("/objects", "/comparison", "/nights", "/connect", "/team"):
             with self.subTest(link=link):
                 self.assertIn(f'href="{link}"', main)
 
