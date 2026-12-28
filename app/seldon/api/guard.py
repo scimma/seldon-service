@@ -11,7 +11,11 @@
 * Postgres's ``statement_timeout`` is set, for that transaction only, to the
   request budget (``settings.API_REQUEST_BUDGET_SECONDS``, read per
   request), and the wall-clock deadline is checked again once the view
-  returns, so time spent in Python counts too.
+  returns, so time spent in Python counts too;
+* a heavy request first takes one of a few slots
+  (``settings.API_LIMITS.heavy_request_limit``) shared by every web worker,
+  and gets ``503 busy`` when none is free, so that heavy requests never
+  occupy all the workers that serve the web pages.
 
 Errors are classified deadline-first: a statement Postgres cancelled
 (SQLSTATE 57014), or any database error raised once the budget is spent,
@@ -54,6 +58,14 @@ CONTRACT_VERSION = "1.1"
 #: ``Retry-After`` seconds on a ``503 service_unavailable``.
 UNAVAILABLE_RETRY_AFTER_SECONDS = 30
 
+#: ``Retry-After`` seconds on a ``503 busy``: about one request's budget.
+BUSY_RETRY_AFTER_SECONDS = 5
+
+#: The first half of a heavy slot's advisory lock key; the slot's number is
+#: the second. Postgres keeps two-part keys apart from the single-number keys
+#: every other lock here uses.
+HEAVY_LOCK_CLASS = 0x5E1D0
+
 #: The methods an endpoint answers.
 ALLOWED_METHODS = ("GET", "HEAD")
 
@@ -70,6 +82,10 @@ TOO_EXPENSIVE_MESSAGE = (
     "request will not help; ask for a shorter range or a smaller page."
 )
 UNAVAILABLE_MESSAGE = "The service database is temporarily unavailable; retry later."
+BUSY_MESSAGE = (
+    "The service is running as many class searches and lookups of several "
+    "objects as it allows at once ({limit}); retry in {seconds} seconds."
+)
 INTERNAL_MESSAGE = "The service failed to answer this request."
 
 
@@ -181,19 +197,48 @@ def _is_query_cancel(error: BaseException) -> bool:
     )
 
 
-def run_guarded(fn: Callable[[], T], budget: float | None = None) -> T:
+def _take_heavy_slot() -> None:
+    """Take a free heavy slot until the current transaction ends.
+
+    The slot is a Postgres advisory lock, so it is counted across worker
+    processes and pods, and is given back if the process dies.
+
+    Raises:
+        ApiError: ``busy`` when every slot is taken.
+    """
+    limit = settings.API_LIMITS.heavy_request_limit
+    with connection.cursor() as cursor:
+        for slot in range(limit):
+            cursor.execute(
+                "SELECT pg_try_advisory_xact_lock(%s, %s)", [HEAVY_LOCK_CLASS, slot]
+            )
+            if cursor.fetchone()[0]:
+                return
+    logger.warning("api request refused: all %s heavy slots are taken", limit)
+    raise ApiError(
+        "busy",
+        BUSY_MESSAGE.format(limit=limit, seconds=BUSY_RETRY_AFTER_SECONDS),
+        retry_after=BUSY_RETRY_AFTER_SECONDS,
+    )
+
+
+def run_guarded(
+    fn: Callable[[], T], budget: float | None = None, heavy: bool = False
+) -> T:
     """Run work read-only, under a time budget.
 
     Args:
         fn: The work, taking no arguments.
         budget: The budget in seconds; ``settings.API_REQUEST_BUDGET_SECONDS``
             by default, read now.
+        heavy: Whether the work needs one of the heavy slots.
 
     Returns:
         What ``fn`` returned.
 
     Raises:
-        ApiError: ``query_too_expensive`` when the budget is overrun,
+        ApiError: ``busy`` when heavy work finds no free slot,
+            ``query_too_expensive`` when the budget is overrun,
             ``service_unavailable`` on a connection error, or one ``fn``
             raised.
         DatabaseError: Any other database error, such as an attempted
@@ -207,6 +252,8 @@ def run_guarded(fn: Callable[[], T], budget: float | None = None) -> T:
             with connection.cursor() as cursor:
                 cursor.execute("SET TRANSACTION READ ONLY")
             _set_statement_timeout(budget)
+            if heavy:
+                _take_heavy_slot()
             result = fn()
         if time.monotonic() > deadline:
             raise DeadlineExceeded
@@ -259,16 +306,20 @@ def _check_parameters(request: HttpRequest, declared: Sequence[str]) -> None:
 
 def api_endpoint(
     parameters: Sequence[str] | None = (),
+    heavy: Callable[[HttpRequest], bool] | None = None,
 ) -> Callable[[Callable[..., HttpResponse]], Callable[..., HttpResponse]]:
     """Make a view answer GET only, read-only, under the budget.
 
     Args:
         parameters: The query parameters the route has; any other is
             refused. ``None`` accepts all, for the answer to an unknown path.
+        heavy: Says whether a request needs one of the heavy slots; ``None``
+            when none of the route's requests does.
 
     Returns:
         The decorator. The view it wraps may raise ``ApiError`` to report an
-        error.
+        error, and carries ``parameters`` and ``heavy`` as attributes, from
+        which the OpenAPI document is built.
     """
 
     def decorate(view: Callable[..., HttpResponse]) -> Callable[..., HttpResponse]:
@@ -283,7 +334,10 @@ def api_endpoint(
                     )
                 if parameters is not None:
                     _check_parameters(request, parameters)
-                response = run_guarded(lambda: view(request, *args, **kwargs))
+                response = run_guarded(
+                    lambda: view(request, *args, **kwargs),
+                    heavy=heavy is not None and heavy(request),
+                )
             except ApiError as exc:
                 response = error_response(exc)
                 if exc.code == "method_not_allowed":
@@ -299,6 +353,8 @@ def api_endpoint(
             )
             return response
 
+        wrapped.parameters = parameters
+        wrapped.heavy = heavy
         return wrapped
 
     return decorate

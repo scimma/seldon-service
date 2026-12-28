@@ -46,6 +46,12 @@ ERROR_CODES = {
     "method_not_allowed": ErrorCode(
         405, False, "The method is not supported on this path."
     ),
+    "busy": ErrorCode(
+        503,
+        True,
+        "As many class searches and lookups of several objects are running as "
+        "the service allows at once; retry after the time given.",
+    ),
     "service_unavailable": ErrorCode(
         503, True, "The service database is unavailable; retry later."
     ),
