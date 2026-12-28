@@ -993,3 +993,70 @@ class NightSummaryState(models.Model):
 
     first_night = models.DateField(null=True, blank=True)
     checked_at = models.DateTimeField(null=True, blank=True)
+
+
+class ClassScore(models.Model):
+    """One deployment head's latest class probabilities for one object.
+
+    Rows are derived data: the ``summarize_nights`` job keeps, per object,
+    deployment and head, the class product of the latest detection, so a
+    class search ranks one small row per object instead of every product.
+    Latest means the latest ``(observed_mjd, dia_source_id)``, not the last
+    product stored.
+
+    Attributes:
+        rubin_object: The object scored.
+        deployment: The deployment that scored it.
+        head: The head's name.
+        product: The product the scores come from.
+        dia_source_id: The ``diaSourceId`` of the detection it was run on.
+        observed_mjd: That detection's observation time, an MJD in TAI.
+        probabilities: Class name to probability.
+        predicted_class: The class with the highest probability.
+        n_points: How many light-curve points the packet held.
+        caveats: The product's caveats.
+        sparse: Whether they include the sparse-light-curve caveat.
+    """
+
+    rubin_object = models.ForeignKey(
+        RubinObject, on_delete=models.CASCADE, related_name="class_scores"
+    )
+    deployment = models.ForeignKey(ModelDeployment, on_delete=models.CASCADE)
+    head = models.CharField(max_length=64)
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="+")
+    dia_source_id = models.BigIntegerField()
+    observed_mjd = models.FloatField()
+    probabilities = models.JSONField()
+    predicted_class = models.CharField(max_length=128)
+    n_points = models.PositiveIntegerField()
+    caveats = models.JSONField(default=list)
+    sparse = models.BooleanField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["rubin_object", "deployment", "head"],
+                name="unique_class_score_per_head",
+            )
+        ]
+        indexes = [
+            models.Index(
+                fields=["deployment", "head", "observed_mjd"],
+                name="seldon_class_score_period",
+            )
+        ]
+
+
+class ClassScoreState(models.Model):
+    """Where the stored class scores stand; one row.
+
+    Attributes:
+        watermark: Every product with this id or a lower one has been read,
+            including any whose transaction was still open at the time.
+        complete: Whether a run has ever read every product.
+        refreshed_at: When the last run that read every product started.
+    """
+
+    watermark = models.BigIntegerField(default=0)
+    complete = models.BooleanField(default=False)
+    refreshed_at = models.DateTimeField(null=True, blank=True)

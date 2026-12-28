@@ -1,10 +1,14 @@
-"""Bring the stored Nights summaries up to date, once.
+"""Bring the stored class scores and Nights summaries up to date, once.
 
-A scheduled job runs this every few minutes. It recomputes the current
+A scheduled job runs this every few minutes. It first reads the class
+products stored since the last run into each object's latest class scores,
+in at most a quarter of its time. Then it recomputes the current
 night and every night whose inputs changed since its summary was stored,
 newest first, until nothing is left or its time cap is reached; the next
 run continues from there. Only one run works at a time: a run that finds
-another holding the summary lock exits without doing anything.
+another holding the summary lock summarizes nothing, and the class scores
+have a lock of their own. A failure in either part does not stop the other;
+the command then exits with an error.
 
 Only the consumer applies migrations, so a run that starts on a new image
 before the consumer has migrated would read tables or columns that do not
@@ -14,6 +18,7 @@ again.
 """
 
 import logging
+import time
 from argparse import ArgumentParser
 from datetime import timedelta
 from typing import Any
@@ -22,6 +27,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from seldon.models import NightSummary
+from seldon.read.class_store import refresh_class_scores
 from seldon.read.night_store import summarize_nights
 from seldon.schema import unapplied_migrations
 
@@ -31,12 +37,15 @@ logger = logging.getLogger("seldon.nights")
 #: the scheduled job's deadline.
 DEFAULT_TIME_CAP_SECONDS = 240
 
+#: The share of the time cap the class scores may use before the nights.
+CLASS_SCORE_SHARE = 0.25
+
 
 class Command(BaseCommand):
-    """Recompute the stored Nights summaries that are out of date."""
+    """Refresh the class scores, then the Nights summaries that are stale."""
 
     help = (
-        "Recompute the current night and every night whose stored Nights "
+        "Refresh each object's latest class scores, then recompute the current night and every night whose stored Nights "
         "summary is out of date, newest first, until done or the time cap."
     )
 
@@ -66,7 +75,7 @@ class Command(BaseCommand):
             **options: The parsed options.
 
         Raises:
-            CommandError: If a night failed, so the scheduled job's run shows
+            CommandError: If the class scores or a night failed, so the scheduled job's run shows
                 as failed.
         """
         pending = unapplied_migrations()
@@ -79,17 +88,43 @@ class Command(BaseCommand):
         if options["rebuild"]:
             marked = NightSummary.objects.update(fingerprint={})
             logger.info("Marked %d stored nights for recompute", marked)
-        result = summarize_nights(
-            timezone.now(), timedelta(seconds=options["time_cap"])
-        )
+        started = time.monotonic()
+        problems = []
+        if not self._refresh_scores(options["time_cap"] * CLASS_SCORE_SHARE):
+            problems.append("the class scores failed to refresh")
+        left = options["time_cap"] - (time.monotonic() - started)
+        result = summarize_nights(timezone.now(), timedelta(seconds=left))
         if result.skipped:
             self.stdout.write("Another run holds the summary lock; nothing done.")
-            return
-        self.stdout.write(
-            f"Nights summarized: {result.summarized}, failed: {result.failed}, "
-            f"still stale: {result.pending}, all up to date: {result.checked}"
-        )
-        if result.failed:
-            raise CommandError(
-                f"{result.failed} night(s) failed to summarize; see the log."
+        else:
+            self.stdout.write(
+                f"Nights summarized: {result.summarized}, failed: {result.failed}, "
+                f"still stale: {result.pending}, all up to date: {result.checked}"
             )
+        if result.failed:
+            problems.append(f"{result.failed} night(s) failed to summarize")
+        if problems:
+            raise CommandError(f"{'; '.join(problems)}; see the log.")
+
+    def _refresh_scores(self, seconds: float) -> bool:
+        """Refresh the class scores and report what was done.
+
+        Args:
+            seconds: The time the refresh may use.
+
+        Returns:
+            Whether it ran without an error.
+        """
+        try:
+            result = refresh_class_scores(timezone.now(), timedelta(seconds=seconds))
+        except Exception:
+            logger.exception("Refreshing the class scores failed")
+            return False
+        if result.skipped:
+            self.stdout.write("Another run holds the class score lock; none read.")
+        else:
+            self.stdout.write(
+                f"Class scores: {result.read} products read, "
+                f"caught up: {result.caught_up}"
+            )
+        return True

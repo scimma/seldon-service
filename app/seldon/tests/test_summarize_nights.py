@@ -4,7 +4,7 @@ These need the compose ``db`` service; run them with ``run/seldonctl
 slim_dev test``.
 """
 
-from datetime import date
+from datetime import date, timedelta
 from io import StringIO
 from typing import Any
 from unittest import mock
@@ -14,12 +14,19 @@ from django.db import connection, connections
 from django.db.migrations.executor import MigrationExecutor
 from django.test import TransactionTestCase
 
-from seldon.models import NightSummary, NightSummaryState
+from seldon.models import (
+    ClassScore,
+    ClassScoreState,
+    NightSummary,
+    NightSummaryState,
+)
 from seldon.read import night_store
+from seldon.read.class_store import RefreshResult
 from seldon.read.night_store import SUMMARY_LOCK_KEY
 from seldon.tests.test_night_store import NOW, SummaryFixture
 
-COMMAND_NOW = "seldon.management.commands.summarize_nights.timezone.now"
+COMMAND = "seldon.management.commands.summarize_nights"
+COMMAND_NOW = COMMAND + ".timezone.now"
 
 
 def run(*args: str) -> str:
@@ -72,6 +79,35 @@ class SummarizeNightsCommandTests(SummaryFixture):
                 run()
 
         self.assertEqual(NightSummary.objects.count(), 10)
+
+    def test_run_refreshes_the_class_scores(self) -> None:
+        """A run stores the object's latest class scores, detection 33's,
+        and marks the first build complete."""
+        self.assertIn("caught up: True", run())
+
+        self.assertEqual(ClassScore.objects.get().dia_source_id, 33)
+        self.assertTrue(ClassScoreState.objects.get().complete)
+
+    def test_class_scores_get_a_quarter_of_the_time(self) -> None:
+        """With a cap of 100 seconds the class scores may use 25."""
+        with mock.patch(
+            COMMAND + ".refresh_class_scores", return_value=RefreshResult()
+        ) as refresh:
+            run("--time-cap", "100")
+
+        self.assertEqual(refresh.call_args.args[1], timedelta(seconds=25))
+
+    def test_failed_class_scores_do_not_stop_the_nights(self) -> None:
+        """When the class scores fail, every night is still stored and the
+        command exits with an error."""
+        with (
+            mock.patch(COMMAND + ".refresh_class_scores", side_effect=RuntimeError),
+            self.assertLogs("seldon.nights", "ERROR"),
+            self.assertRaisesMessage(CommandError, "class scores failed"),
+        ):
+            run()
+
+        self.assertEqual(NightSummary.objects.count(), 11)
 
 
 class SummarizeNightsBeforeMigrationTests(TransactionTestCase):
