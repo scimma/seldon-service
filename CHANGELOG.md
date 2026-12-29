@@ -8,6 +8,8 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-29
+
 ### Changed
 
 - **Breaking:** the REST API follows version 1.1 of the SCiMMA Agent Response
