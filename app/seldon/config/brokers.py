@@ -200,6 +200,12 @@ class BabamulSettings(BrokerSettings):
         return self
 
 
+#: Each broker's settings class, by the broker's name.
+BROKER_SETTINGS: dict[str, type[BrokerSettings]] = {
+    broker.name: broker for broker in (FinkSettings, LasairSettings, BabamulSettings)
+}
+
+
 def load_broker_settings() -> tuple[FinkSettings, LasairSettings, BabamulSettings]:
     """Build every broker's settings from the current environment.
 

@@ -35,12 +35,31 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ### Added
 
+- `GET /api/v0/forecasts` answers for one or several objects in one request:
+  each one's status, latest class probabilities and flux forecast summary per
+  live model.
+- `GET /api/v0/class-search` ranks objects by each live model's score for a
+  class, one list per model, with the forecasts of the objects listed. Scores
+  from sparse light curves are left out and counted unless asked for.
+- `GET /api/v0/service` describes the live models and their classes, the
+  brokers and their cuts, the limits in force and what SELDON does not answer.
+- `GET /api/v0/openapi.json` describes every route, parameter, response
+  member and code.
+- Class searches and lookups of several objects share a cap on how many run at
+  once (`SELDON_HEAVY_REQUEST_LIMIT`). Over it the answer is `503 busy` with
+  `Retry-After`.
 - The API's caps are settings (`SELDON_API_MAX_NIGHTS`,
   `SELDON_API_PAGE_MAX` and others in `env/.env.default`), so a deployment
   can change them without a release.
 
 ### Deployment
 
+- Migration `0018_class_scores` adds the table class searches read, and
+  `summarize_nights` fills it. Until the first fill is complete, a class
+  search answers `503 service_unavailable`.
+- Set `SELDON_DESCRIBED_BROKERS` on the web server to the brokers the consumer
+  reads. If the consumer's cuts are changed, set the same variables on the web
+  server, which describes them.
 - The web server needs `SELDON_PUBLIC_BASE_URL`, the address it is reached
   at, and does not start without it. No other workload needs it.
 

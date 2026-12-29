@@ -7,7 +7,6 @@ product or a refusal.
 """
 
 import math
-from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from datetime import date, datetime, timedelta
@@ -35,12 +34,14 @@ from seldon.models import (
 from seldon.read import (
     SETTLED,
     TAI_MINUS_UTC,
+    head_timelines,
     iso,
     mjd_to_utc,
     night_start,
     percentile_value,
     utc_to_mjd,
 )
+from seldon.read.caveats import service_caveat
 
 #: Detection states counted in coverage: owed, or qualified too late.
 COVERED_STATES = (Detection.State.OWED, Detection.State.MISSED)
@@ -258,38 +259,17 @@ def _outcomes_by_head(
         if detection_id in found:
             outcomes[(deployment_id, head)][detection_id] = SETTLED.get(state, "due")
 
-    timelines: dict[tuple[int, str], tuple[list[datetime], list[bool]]] = defaultdict(
-        lambda: ([], [])
-    )
-    retired_at: dict[int, datetime | None] = {}
     released = set(
         detections.filter(light_curve_released_at__isnull=False).values_list(
             "pk", flat=True
         )
     )
-    for deployment_id, head, effective_at, enabled, retired in revisions.order_by(
-        "deployment_id", "head", "effective_at", "pk"
-    ).values_list(
-        "deployment_id", "head", "effective_at", "enabled", "deployment__retired_at"
-    ):
-        times, states = timelines[(deployment_id, head)]
-        times.append(effective_at)
-        states.append(enabled)
-        retired_at[deployment_id] = retired
-    for key, (times, states) in timelines.items():
+    for key, timeline in head_timelines(revisions).items():
         claimed = outcomes[key]
-        retired = retired_at[key[0]]
         for detection_id, (_, state, owed_at) in found.items():
-            if (
-                state != Detection.State.OWED
-                or owed_at is None
-                or detection_id in claimed
-                or detection_id in released
-                or (retired is not None and owed_at >= retired)
+            if detection_id not in claimed and timeline.owes(
+                state, owed_at, detection_id in released
             ):
-                continue
-            in_effect = bisect_right(times, owed_at) - 1
-            if in_effect >= 0 and states[in_effect]:
                 claimed[detection_id] = "due"
     return {key: value for key, value in outcomes.items() if value}
 
@@ -877,12 +857,12 @@ def nightly_summary(from_night: date, to_night: date) -> dict[str, Any]:
         night += timedelta(days=1)
     pending = [entry["night"] for entry in nights if entry["pending"]]
     caveats = [
-        {
-            "code": "nights_pending",
-            "message": "Only alert counts are given for these nights, whose "
-            f"other figures are not stored yet: {', '.join(pending)}.",
-            "detail": {"nights": pending},
-        }
+        service_caveat(
+            "nights_pending",
+            "Only alert counts are given for these nights, whose other "
+            f"figures are not stored yet: {', '.join(pending)}.",
+            nights=pending,
+        )
     ]
     return {
         "definition": NIGHTLY_SUMMARY_DEFINITION,

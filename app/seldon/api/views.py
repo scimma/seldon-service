@@ -27,7 +27,10 @@ from django.utils import timezone
 from seldon.api.errors import ApiError
 from seldon.api.guard import api_endpoint, api_response
 from seldon.models import night_of
+from seldon.read import parse_whole
+from seldon.read.class_search import CLASS_SEARCH_NIGHTS, class_search
 from seldon.read.comparison import stored_comparison
+from seldon.read.forecasts import object_forecasts
 from seldon.read.nights import nightly_summary
 from seldon.read.objects import (
     forecast_grid,
@@ -35,6 +38,7 @@ from seldon.read.objects import (
     recent_objects,
     search_objects,
 )
+from seldon.read.service import service_description
 
 #: Nights the object list covers by default: the last 3.
 OBJECT_NIGHTS = 3
@@ -52,23 +56,25 @@ NIGHT_YEARS = range(1900, 2200)
 #: The default page size of a list.
 DEFAULT_LIMIT = 50
 
-#: The largest value a Rubin identifier can take (a signed 64-bit integer).
-MAX_IDENTIFIER = 2**63 - 1
 
-DECIMAL = re.compile(r"[0-9]+")
-
-
-def _invalid(name: str, expected: str) -> ApiError:
+def _invalid(name: str, expected: str, maximum: int | None = None) -> ApiError:
     """Build the error for a parameter that cannot be read.
 
     Args:
         name: The parameter's name.
         expected: What it should have been.
+        maximum: The largest value or number allowed, when that was exceeded,
+            for a program to read.
 
     Returns:
         The ``invalid_parameter`` error.
     """
-    return ApiError("invalid_parameter", f"{name} must be {expected}.", params=[name])
+    return ApiError(
+        "invalid_parameter",
+        f"{name} must be {expected}.",
+        params=[name],
+        extra=None if maximum is None else {"maximum": maximum},
+    )
 
 
 def _identifier(value: str, name: str) -> int:
@@ -84,9 +90,10 @@ def _identifier(value: str, name: str) -> int:
     Raises:
         ApiError: If it is not a decimal integer that fits in 64 bits.
     """
-    if not DECIMAL.fullmatch(value) or int(value) > MAX_IDENTIFIER:
+    identifier = parse_whole(value)
+    if identifier is None:
         raise _invalid(name, "a decimal integer below 2^63")
-    return int(value)
+    return identifier
 
 
 def _required_text(request: HttpRequest, name: str) -> str:
@@ -106,6 +113,22 @@ def _required_text(request: HttpRequest, name: str) -> str:
     if not value:
         raise _invalid(name, "given and not empty")
     return value
+
+
+def _optional_text(request: HttpRequest, name: str) -> str | None:
+    """Read a query parameter that may be left out but not be empty.
+
+    Args:
+        request: The request.
+        name: The parameter's name.
+
+    Returns:
+        Its value, or ``None`` when it is not given.
+
+    Raises:
+        ApiError: If it is given and empty.
+    """
+    return _required_text(request, name) if name in request.GET else None
 
 
 def _night(value: str, name: str) -> date:
@@ -163,7 +186,9 @@ def _night_range(request: HttpRequest, default_nights: int) -> tuple[date, date]
     if from_night > to_night:
         raise _invalid("from_night", "on or before to_night")
     if (to_night - from_night).days + 1 > most:
-        raise _invalid("from_night", f"among the {most} nights that end with to_night")
+        raise _invalid(
+            "from_night", f"among the {most} nights that end with to_night", most
+        )
     return from_night, to_night
 
 
@@ -184,16 +209,21 @@ def _count(request: HttpRequest, name: str, default: int) -> int:
     value = request.GET.get(name)
     if value is None:
         return default
-    if not DECIMAL.fullmatch(value):
-        raise _invalid(name, "a non-negative integer")
-    return int(value)
+    number = parse_whole(value)
+    if number is None:
+        raise _invalid(name, "a non-negative integer below 2^63")
+    return number
 
 
-def _paging(request: HttpRequest) -> tuple[int, int]:
+def _paging(
+    request: HttpRequest, default: int = DEFAULT_LIMIT, most: int | None = None
+) -> tuple[int, int]:
     """Read a list's page.
 
     Args:
         request: The request.
+        default: The page size when the request gives none.
+        most: The largest page size; ``api_page_max`` by default.
 
     Returns:
         The page size and the offset.
@@ -202,11 +232,31 @@ def _paging(request: HttpRequest) -> tuple[int, int]:
         ApiError: If either is not a non-negative integer, or the page is
             over the largest allowed.
     """
-    limit = _count(request, "limit", DEFAULT_LIMIT)
-    most = settings.API_LIMITS.api_page_max
+    limit = _count(request, "limit", default)
+    if most is None:
+        most = settings.API_LIMITS.api_page_max
     if limit > most:
-        raise _invalid("limit", f"at most {most}")
+        raise _invalid("limit", f"at most {most}", most)
     return limit, _count(request, "offset", 0)
+
+
+def _flag(request: HttpRequest, name: str) -> bool:
+    """Read a true-or-false parameter, false when it is missing.
+
+    Args:
+        request: The request.
+        name: The parameter's name.
+
+    Returns:
+        The value.
+
+    Raises:
+        ApiError: If it is neither ``true`` nor ``false``.
+    """
+    value = request.GET.get(name, "false")
+    if value not in ("true", "false"):
+        raise _invalid(name, "true or false")
+    return value == "true"
 
 
 @api_endpoint(("dia_object_id", "from_night", "to_night", "limit", "offset"))
@@ -376,6 +426,98 @@ def night(request: HttpRequest, night_name: str) -> HttpResponse:
             **summary["nights"][0],
         }
     )
+
+
+@api_endpoint(
+    ("dia_object_ids",),
+    heavy=lambda request: "," in request.GET.get("dia_object_ids", ""),
+)
+def forecasts(request: HttpRequest) -> HttpResponse:
+    """Give the status and forecasts of one or several objects.
+
+    Args:
+        request: The request, with comma-separated ``dia_object_ids``.
+
+    Returns:
+        One entry per identifier, in the order given.
+
+    Raises:
+        ApiError: ``invalid_parameter`` when there are none or more than a
+            lookup may hold. An identifier that cannot be read fails only
+            its own entry.
+    """
+    inputs = _required_text(request, "dia_object_ids").split(",")
+    most = settings.API_LIMITS.api_lookup_max_objects
+    if len(inputs) > most:
+        raise _invalid("dia_object_ids", f"at most {most} identifiers", most)
+    return api_response(
+        {
+            "results": object_forecasts(
+                [text.strip() for text in inputs], "dia_object_ids"
+            )
+        }
+    )
+
+
+@api_endpoint(
+    (
+        "class",
+        "package_name",
+        "package_version",
+        "from_night",
+        "to_night",
+        "limit",
+        "offset",
+        "include_sparse",
+    ),
+    heavy=lambda request: True,
+)
+def ranked_objects(request: HttpRequest) -> HttpResponse:
+    """Rank objects by each live model's score for a class.
+
+    Args:
+        request: The request, naming the ``class``.
+
+    Returns:
+        One ranked list per live model, over the last 14 nights by default,
+        and the forecasts of the objects listed.
+
+    Raises:
+        ApiError: ``invalid_parameter`` for a value that cannot be used, a
+            class or a model that is not known; ``service_unavailable``
+            until the scores are first built.
+    """
+    limits = settings.API_LIMITS
+    name = _required_text(request, "class")
+    from_night, to_night = _night_range(request, CLASS_SEARCH_NIGHTS)
+    limit, offset = _paging(
+        request, limits.api_class_search_default, limits.api_class_search_max
+    )
+    return api_response(
+        class_search(
+            name,
+            from_night,
+            to_night,
+            limit,
+            offset,
+            package_name=_optional_text(request, "package_name"),
+            package_version=_optional_text(request, "package_version"),
+            include_sparse=_flag(request, "include_sparse"),
+        )
+    )
+
+
+@api_endpoint()
+def service(request: HttpRequest) -> HttpResponse:
+    """Describe the service: models, brokers, limits, what it cannot answer.
+
+    Args:
+        request: The request.
+
+    Returns:
+        The description.
+    """
+    return api_response(service_description())
 
 
 @api_endpoint(None)

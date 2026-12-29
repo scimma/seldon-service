@@ -27,6 +27,7 @@ from seldon.models import (
 from seldon.read import (
     FLUX_UNIT,
     SETTLED,
+    brokers_by,
     deployment_label,
     iso,
     mjd_to_utc,
@@ -117,7 +118,7 @@ def flux_series(product: Product) -> dict[str, Any] | None:
     }
 
 
-def _marked(event: dict[str, Any] | None) -> dict[str, Any] | None:
+def marked_event(event: dict[str, Any] | None) -> dict[str, Any] | None:
     """Mark a qualifying event's broker scores as uncalibrated.
 
     Args:
@@ -219,11 +220,7 @@ def _object_records(
         failure); and the detections with no outcome yet.
     """
     detections = list(rubin_object.detections.order_by("observed_mjd", "dia_source_id"))
-    brokers: dict[int, list[str]] = defaultdict(list)
-    for detection_id, broker in Delivery.objects.filter(
-        detection__in=detections
-    ).values_list("detection_id", "broker"):
-        brokers[detection_id].append(broker)
+    brokers = brokers_by("detection_id", detection__in=detections)
 
     claims: dict[int, list[OutcomeClaim]] = defaultdict(list)
     for claim in _settled_claims(detection__in=detections).order_by("pk"):
@@ -247,7 +244,7 @@ def _object_records(
             unresolved.append({**common, "state": detection.state})
         event = (detection.qualification or {}).get("qualifying_event") or None
         if detailed:
-            event = _marked(event)
+            event = marked_event(event)
         for claim in settled:
             record = {**common, **outcome_fields(claim), "qualifying_event": event}
             if detailed:
@@ -259,7 +256,7 @@ def _object_records(
     return records, unresolved
 
 
-def _qualifying_event(rubin_object: RubinObject) -> dict[str, Any] | None:
+def qualifying_event_of(rubin_object: RubinObject) -> dict[str, Any] | None:
     """Describe the event that qualified an object.
 
     Args:
@@ -311,7 +308,7 @@ def object_report(dia_object_id: int) -> dict[str, Any] | None:
     paired, unresolved = _object_records(rubin_object, detailed=False)
     return {
         "dia_object_id": rubin_object.dia_object_id,
-        "qualifying_event": _qualifying_event(rubin_object),
+        "qualifying_event": qualifying_event_of(rubin_object),
         "records": [record for record, _ in paired],
         "unresolved_detections": unresolved,
     }
@@ -365,7 +362,7 @@ def object_detail(dia_object_id: int) -> dict[str, Any] | None:
     ]
     return {
         "dia_object_id": rubin_object.dia_object_id,
-        "qualifying_event": _marked(_qualifying_event(rubin_object)),
+        "qualifying_event": marked_event(qualifying_event_of(rubin_object)),
         "light_curve": object_light_curve(rubin_object.dia_object_id),
         "series": series,
         "unresolved_detections": unresolved,

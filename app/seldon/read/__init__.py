@@ -16,12 +16,21 @@ This module holds the helpers the query modules share.
 """
 
 import math
+import re
+from bisect import bisect_right
+from collections import defaultdict
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+from django.db.models import QuerySet
 
 from seldon.domain.intake.light_curve import LSST_ZERO_POINT
 from seldon.domain.intake.time_scales import TAI_MINUS_UTC_SECONDS
 from seldon.models import (
     NIGHT_START,
+    Delivery,
+    Detection,
     HeadRefusal,
     OutcomeClaim,
     Product,
@@ -30,6 +39,8 @@ from seldon.models import (
 
 #: MJD zero, as a UTC time.
 MJD_EPOCH = datetime(1858, 11, 17, tzinfo=UTC)
+
+MAX_INTEGER = 2**63 - 1
 
 TAI_MINUS_UTC = timedelta(seconds=TAI_MINUS_UTC_SECONDS)
 
@@ -42,6 +53,95 @@ SETTLED = {
     OutcomeClaim.State.REFUSAL: "refusals",
     OutcomeClaim.State.FAILURE: "failures",
 }
+
+
+def parse_whole(text: str) -> int | None:
+    """Read a whole number, such as a Rubin identifier, in decimal digits.
+
+    Args:
+        text: The text.
+
+    Returns:
+        The number, or ``None`` when the text is not decimal digits or the
+        number does not fit in a signed 64-bit integer, the largest that a
+        Rubin identifier or a database offset can be.
+    """
+    if not re.fullmatch(r"[0-9]{1,19}", text) or int(text) > MAX_INTEGER:
+        return None
+    return int(text)
+
+
+@dataclass
+class HeadTimeline:
+    """When a deployment head was enabled, and when it was retired.
+
+    Attributes:
+        times: When each of its revisions took effect, oldest first.
+        states: Whether each revision enabled it.
+        retired_at: When its deployment was retired, or ``None``.
+    """
+
+    times: list[datetime] = field(default_factory=list)
+    states: list[bool] = field(default_factory=list)
+    retired_at: datetime | None = None
+
+    def owes(self, state: str, owed_at: datetime | None, released: bool) -> bool:
+        """Say whether the head owes a detection it has no claim for.
+
+        Args:
+            state: The detection's state.
+            owed_at: When the detection became owed, or ``None``.
+            released: Whether its light curve was released; such a
+                detection is never claimed.
+
+        Returns:
+            Whether the detection is owed, can still be claimed, and became
+            owed while the head was enabled and before it was retired.
+        """
+        if state != Detection.State.OWED or owed_at is None or released:
+            return False
+        if self.retired_at is not None and owed_at >= self.retired_at:
+            return False
+        in_effect = bisect_right(self.times, owed_at) - 1
+        return in_effect >= 0 and self.states[in_effect]
+
+
+def head_timelines(revisions: QuerySet) -> dict[tuple[int, str], HeadTimeline]:
+    """Read when deployment heads were enabled.
+
+    Args:
+        revisions: The head revisions to read, as a query.
+
+    Returns:
+        The timeline of each (deployment id, head).
+    """
+    timelines: dict[tuple[int, str], HeadTimeline] = defaultdict(HeadTimeline)
+    for deployment, head, effective_at, enabled, retired_at in revisions.order_by(
+        "effective_at", "pk"
+    ).values_list(
+        "deployment_id", "head", "effective_at", "enabled", "deployment__retired_at"
+    ):
+        timeline = timelines[(deployment, head)]
+        timeline.times.append(effective_at)
+        timeline.states.append(enabled)
+        timeline.retired_at = retired_at
+    return dict(timelines)
+
+
+def brokers_by(key: str, **filters: Any) -> dict[int, list[str]]:
+    """Group the brokers that delivered detections.
+
+    Args:
+        key: The delivery field to group by, such as ``detection_id``.
+        **filters: Filters on the deliveries.
+
+    Returns:
+        The brokers per value of the key; an empty list for any other.
+    """
+    found: dict[int, list[str]] = defaultdict(list)
+    for value, broker in Delivery.objects.filter(**filters).values_list(key, "broker"):
+        found[value].append(broker)
+    return found
 
 
 def mjd_to_utc(mjd_tai: float) -> datetime:

@@ -17,14 +17,12 @@ from django.core.exceptions import ImproperlyConfigured
 from pydantic import Field, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from seldon.config.brokers import BabamulSettings, FinkSettings, LasairSettings
+from seldon.config.brokers import BROKER_SETTINGS
 
 ENV_PREFIX = "SELDON_"
 
 #: The brokers a deployment can name, by the names their settings carry.
-BROKER_NAMES = tuple(
-    broker.name for broker in (FinkSettings, LasairSettings, BabamulSettings)
-)
+BROKER_NAMES = tuple(BROKER_SETTINGS)
 
 
 def _names(value: str) -> tuple[str, ...]:
