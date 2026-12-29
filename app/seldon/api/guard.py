@@ -4,6 +4,8 @@
 
 * only GET (and HEAD) reach it; any other method gets ``405
   method_not_allowed`` before the database is touched;
+* a query parameter the route does not declare gets ``400
+  unsupported_parameter``, also before the database is touched;
 * its whole run happens inside a transaction Postgres enforces as read-only,
   so no request can write;
 * Postgres's ``statement_timeout`` is set, for that transaction only, to the
@@ -19,16 +21,17 @@ again. Another connection error gives ``503 service_unavailable`` with
 carry fixed messages; the raw exception, which can name the database host,
 goes only to the log.
 
-Every response is JSON and carries ``"api_status": "unstable"``. An error
-body is ``{"api_status": ..., "error": {"code": ..., "message": ...}}``.
-Each request logs one line with its view, status and timings.
+Responses follow the SCiMMA Agent Response Contract. Every response is JSON
+and carries ``"api_status": "preview"``; an error body adds the members of
+``ApiError.body``, a success the ``provenance`` and ``caveats`` the contract
+asks for. Each request logs one line with its view, status and timings.
 """
 
 import functools
 import logging
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, TypeVar
 
 from django.conf import settings
@@ -36,12 +39,17 @@ from django.db import DatabaseError, InterfaceError, OperationalError, connectio
 from django.db import transaction
 from django.http import HttpRequest, HttpResponse, JsonResponse
 
+from seldon.api.errors import ApiError
+
 logger = logging.getLogger("seldon.api")
 
 T = TypeVar("T")
 
-#: The label every response carries while the API is unstable.
-API_STATUS = "unstable"
+#: The label every response carries while the API is a preview.
+API_STATUS = "preview"
+
+#: The version of the SCiMMA Agent Response Contract the API follows.
+CONTRACT_VERSION = "1.1"
 
 #: ``Retry-After`` seconds on a ``503 service_unavailable``.
 UNAVAILABLE_RETRY_AFTER_SECONDS = 30
@@ -54,7 +62,7 @@ QUERY_CANCELED = "57014"
 
 #: Response keys holding a Rubin identifier, given as a decimal string.
 IDENTIFIER_KEYS = frozenset(
-    {"dia_object_id", "dia_source_id", "forecast_dia_source_id"}
+    {"dia_object_id", "dia_source_id", "forecast_dia_source_id", "detection_id"}
 )
 
 TOO_EXPENSIVE_MESSAGE = (
@@ -63,38 +71,6 @@ TOO_EXPENSIVE_MESSAGE = (
 )
 UNAVAILABLE_MESSAGE = "The service database is temporarily unavailable; retry later."
 INTERNAL_MESSAGE = "The service failed to answer this request."
-
-
-class ApiError(Exception):
-    """An error the API reports to its client.
-
-    Attributes:
-        code: The machine-readable error code.
-        message: The human-readable message.
-        status: The HTTP status.
-        retry_after: Seconds for ``Retry-After``, or ``None`` for no header.
-    """
-
-    def __init__(
-        self,
-        code: str,
-        message: str,
-        status: int = 400,
-        retry_after: int | None = None,
-    ) -> None:
-        """Describe the error.
-
-        Args:
-            code: The machine-readable error code.
-            message: The human-readable message.
-            status: The HTTP status.
-            retry_after: Seconds for ``Retry-After``, or ``None``.
-        """
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.status = status
-        self.retry_after = retry_after
 
 
 class DeadlineExceeded(Exception):
@@ -125,19 +101,35 @@ def _identifiers_as_text(value: Any) -> Any:
     return value
 
 
-def api_response(payload: dict[str, Any], status: int = 200) -> JsonResponse:
-    """Render a body as an API response.
+def api_response(
+    payload: dict[str, Any], provenance: dict[str, Any] | None = None
+) -> JsonResponse:
+    """Render a body as a successful API response.
 
     Args:
-        payload: The body, without the status label.
-        status: The HTTP status.
+        payload: The body. Its ``caveats``, when it has any, are those of
+            the answer as a whole.
+        provenance: What to add to the service and contract versions: the
+            ``model`` and ``input`` of a route that always answers from one
+            model.
 
     Returns:
-        The JSON response, labeled unstable, with Rubin identifiers as
-        decimal strings.
+        The JSON response, labeled a preview, with its provenance and
+        caveats, and with Rubin identifiers as decimal strings.
     """
     return JsonResponse(
-        {"api_status": API_STATUS, **_identifiers_as_text(payload)}, status=status
+        _identifiers_as_text(
+            {
+                "api_status": API_STATUS,
+                "provenance": {
+                    "service_version": settings.APP_VERSION,
+                    "contract_version": CONTRACT_VERSION,
+                    **(provenance or {}),
+                },
+                "caveats": [],
+                **payload,
+            }
+        )
     )
 
 
@@ -150,9 +142,8 @@ def error_response(error: ApiError) -> JsonResponse:
     Returns:
         The response, with ``Retry-After`` when the error sets one.
     """
-    response = api_response(
-        {"error": {"code": error.code, "message": error.message}},
-        status=error.status,
+    response = JsonResponse(
+        {"api_status": API_STATUS, **error.body()}, status=error.status
     )
     if error.retry_after is not None:
         response["Retry-After"] = str(error.retry_after)
@@ -232,7 +223,6 @@ def run_guarded(fn: Callable[[], T], budget: float | None = None) -> T:
             raise ApiError(
                 "service_unavailable",
                 UNAVAILABLE_MESSAGE,
-                status=503,
                 retry_after=UNAVAILABLE_RETRY_AFTER_SECONDS,
             ) from exc
         raise
@@ -247,44 +237,68 @@ def _too_expensive() -> ApiError:
     return ApiError("query_too_expensive", TOO_EXPENSIVE_MESSAGE)
 
 
-def api_endpoint(view: Callable[..., HttpResponse]) -> Callable[..., HttpResponse]:
-    """Decorate a view to answer GET only, read-only, under the budget.
+def _check_parameters(request: HttpRequest, declared: Sequence[str]) -> None:
+    """Refuse a query parameter the route does not have.
 
     Args:
-        view: The view; it may raise ``ApiError`` to report an error.
+        request: The request.
+        declared: The route's parameters.
+
+    Raises:
+        ApiError: ``unsupported_parameter``, naming each unknown one.
+    """
+    unknown = sorted(set(request.GET) - set(declared))
+    if unknown:
+        known = ", ".join(declared) or "none"
+        raise ApiError(
+            "unsupported_parameter",
+            f"This route has no parameter {', '.join(unknown)}. It has: {known}.",
+            params=unknown,
+        )
+
+
+def api_endpoint(
+    parameters: Sequence[str] | None = (),
+) -> Callable[[Callable[..., HttpResponse]], Callable[..., HttpResponse]]:
+    """Make a view answer GET only, read-only, under the budget.
+
+    Args:
+        parameters: The query parameters the route has; any other is
+            refused. ``None`` accepts all, for the answer to an unknown path.
 
     Returns:
-        The wrapped view.
+        The decorator. The view it wraps may raise ``ApiError`` to report an
+        error.
     """
 
-    @functools.wraps(view)
-    def wrapped(request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
-        started = time.monotonic()
-        if request.method not in ALLOWED_METHODS:
-            response = error_response(
-                ApiError(
-                    "method_not_allowed",
-                    f"{request.method} is not allowed; the API is read-only.",
-                    status=405,
-                )
-            )
-            response["Allow"] = ", ".join(ALLOWED_METHODS)
-        else:
+    def decorate(view: Callable[..., HttpResponse]) -> Callable[..., HttpResponse]:
+        @functools.wraps(view)
+        def wrapped(request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
+            started = time.monotonic()
             try:
+                if request.method not in ALLOWED_METHODS:
+                    raise ApiError(
+                        "method_not_allowed",
+                        f"{request.method} is not allowed; the API is read-only.",
+                    )
+                if parameters is not None:
+                    _check_parameters(request, parameters)
                 response = run_guarded(lambda: view(request, *args, **kwargs))
             except ApiError as exc:
                 response = error_response(exc)
+                if exc.code == "method_not_allowed":
+                    response["Allow"] = ", ".join(ALLOWED_METHODS)
             except Exception:
                 logger.exception("api request failed in %s", view.__name__)
-                response = error_response(
-                    ApiError("internal_error", INTERNAL_MESSAGE, status=500)
-                )
-        logger.info(
-            "api request view=%s status=%s seconds=%.4f",
-            view.__name__,
-            response.status_code,
-            time.monotonic() - started,
-        )
-        return response
+                response = error_response(ApiError("internal_error", INTERNAL_MESSAGE))
+            logger.info(
+                "api request view=%s status=%s seconds=%.4f",
+                view.__name__,
+                response.status_code,
+                time.monotonic() - started,
+            )
+            return response
 
-    return wrapped
+        return wrapped
+
+    return decorate

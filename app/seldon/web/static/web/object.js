@@ -210,14 +210,14 @@
         parts.push(el("p", { text: "Product of kind " + (o.output_kind || "unknown") + "." }));
       }
     }
-    const caveats = o.caveat_details && o.caveat_details.length ? o.caveat_details : (o.caveats || []).map((c) => ({ code: c }));
+    const caveats = o.caveats || [];
     if (caveats.length) {
       parts.push(
         el("p", { text: "Caveats:" }),
         el(
           "ul",
           {},
-          caveats.map((c) => el("li", { text: (c.code || "caveat") + (c.message ? ": " + c.message : "") }))
+          caveats.map((c) => el("li", { text: c.code + ": " + c.message }))
         )
       );
     }

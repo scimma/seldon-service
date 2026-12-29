@@ -64,6 +64,10 @@ vars:
   - name: GUNICORN_WORKERS
     source: plain
     components: [web]
+  # The address used in links; only the web server refuses to start without it.
+  - name: SELDON_PUBLIC_BASE_URL
+    source: plain
+    components: [web]
   - name: SELDON_METRICS_PORT
     source: plain
     components: [metrics]

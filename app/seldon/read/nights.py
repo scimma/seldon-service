@@ -834,7 +834,8 @@ def nightly_summary(from_night: date, to_night: date) -> dict[str, Any]:
         and in all, whether it is pending, and when it is not, the owed and
         missed detections, each deployment head's due detections by outcome,
         each deployment head's product latency median and 90th percentile,
-        and when its figures were computed.
+        and when its figures were computed. A caveat names the pending
+        nights.
 
     Raises:
         ValueError: If the range is reversed.
@@ -874,11 +875,21 @@ def nightly_summary(from_night: date, to_night: date) -> dict[str, Any]:
             entry["summarized_at"] = None
         nights.append(entry)
         night += timedelta(days=1)
+    pending = [entry["night"] for entry in nights if entry["pending"]]
+    caveats = [
+        {
+            "code": "nights_pending",
+            "message": "Only alert counts are given for these nights, whose "
+            f"other figures are not stored yet: {', '.join(pending)}.",
+            "detail": {"nights": pending},
+        }
+    ]
     return {
         "definition": NIGHTLY_SUMMARY_DEFINITION,
         "from_night": from_night.isoformat(),
         "to_night": to_night.isoformat(),
         "checked_at": iso(state.checked_at if state is not None else None),
+        "caveats": caveats if pending else [],
         "nights": nights,
     }
 

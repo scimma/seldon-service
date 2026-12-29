@@ -58,6 +58,9 @@ The service keeps the packet each product was computed from alongside that produ
 ### Decoder head
 One product a model package can produce from an object, such as a flux forecast at requested times and bands, class probabilities, or redshift. A package **declares** its heads; a declared head runs on live alerts only once an operator has **enabled** it for that model version.
 
+### Class score
+The probability a **Model deployment** gives an object for one named class. It is a model output, not a measured likelihood, unless the model has a published calibration, so scores order objects only within one deployment and are never merged across deployments.
+
 ### Caveat
 A validity note the model package attaches to a product it returned, such as a forecast outside the release's validated range. The package decides caveats and refusals; the service stores and passes them on unchanged.
 

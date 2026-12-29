@@ -40,7 +40,7 @@ const seldon = (() => {
     if (response.ok && body) {
       return { ok: true, status: response.status, body: body, message: "" };
     }
-    const detail = body && body.error && body.error.message ? " " + body.error.message : "";
+    const detail = body && body.message ? " " + body.message : "";
     return {
       ok: false,
       status: response.status,

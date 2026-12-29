@@ -169,7 +169,7 @@ figures for 2026-12-07, 2026-12-14, 2026-12-16 and 2026-12-17 matched
   No test guards per-row object construction; that is pure CPU and only a timing run on
   DEV-sized data shows it.
 - Estimate headroom in rows per *range*, not per night. Take the largest range the API
-  allows (`MAX_NIGHTS` in `app/seldon/api/views.py`, 31) times the busy nights it can hold,
+  allows (`SELDON_API_MAX_NIGHTS`, 31 by default) times the busy nights it can hold,
   and compare that with the measured cost per row. The first version of this doc estimated
   per night and missed by weeks (see the update above).
 - Proposed, not done: add a `db_seconds=` field, summed through
