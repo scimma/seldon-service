@@ -19,6 +19,7 @@ from seldon.models import (
     ClassScoreState,
     NightSummary,
     NightSummaryState,
+    ToolCall,
 )
 from seldon.read import night_store
 from seldon.read.class_store import RefreshResult
@@ -96,6 +97,26 @@ class SummarizeNightsCommandTests(SummaryFixture):
             run("--time-cap", "100")
 
         self.assertEqual(refresh.call_args.args[1], timedelta(seconds=25))
+
+    def test_run_deletes_old_tool_calls(self) -> None:
+        """A record past the retention goes; if that fails, the nights are
+        stored and the run fails."""
+        for age in (89, 91):
+            ToolCall.objects.create(
+                called_at=NOW - timedelta(days=age),
+                tool="describe_seldon",
+                outcome="ok",
+                seconds=0.1,
+            )
+        self.assertIn("Old tool call records deleted: 1", run())
+        self.assertEqual(ToolCall.objects.count(), 1)
+
+        with (
+            mock.patch(COMMAND + ".delete_old_calls", side_effect=RuntimeError("no")),
+            self.assertRaisesMessage(CommandError, "old tool call records"),
+        ):
+            run()
+        self.assertEqual(NightSummary.objects.count(), 11)
 
     def test_failed_class_scores_do_not_stop_the_nights(self) -> None:
         """When the class scores fail, every night is still stored and the

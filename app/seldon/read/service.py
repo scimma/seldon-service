@@ -102,6 +102,7 @@ def service_description() -> dict[str, Any]:
                 "class_search_default": limits.mcp_class_search_default,
                 "class_search_max": limits.mcp_class_search_max,
                 "max_nights": limits.mcp_max_nights,
+                "result_max_characters": limits.mcp_result_max_characters,
             },
             "heavy_requests_at_once": limits.heavy_request_limit,
             "request_budget_seconds": float(settings.API_REQUEST_BUDGET_SECONDS),

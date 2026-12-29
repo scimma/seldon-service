@@ -79,12 +79,13 @@ IDENTIFIER_KEYS = frozenset(
 
 TOO_EXPENSIVE_MESSAGE = (
     "The request exceeded the per-request time budget. Retrying the same "
-    "request will not help; ask for a shorter range or a smaller page."
+    "request will not help; ask for a shorter range, fewer objects or a "
+    "smaller page."
 )
 UNAVAILABLE_MESSAGE = "The service database is temporarily unavailable; retry later."
 BUSY_MESSAGE = (
-    "The service is running as many class searches and lookups of several "
-    "objects as it allows at once ({limit}); retry in {seconds} seconds."
+    "The service is running as many class searches, lookups and chat reports "
+    "as it allows at once ({limit}); retry in {seconds} seconds."
 )
 INTERNAL_MESSAGE = "The service failed to answer this request."
 
@@ -117,10 +118,10 @@ def _identifiers_as_text(value: Any) -> Any:
     return value
 
 
-def api_response(
+def answer_body(
     payload: dict[str, Any], provenance: dict[str, Any] | None = None
-) -> JsonResponse:
-    """Render a body as a successful API response.
+) -> dict[str, Any]:
+    """Give a successful answer the members every answer carries.
 
     Args:
         payload: The body. Its ``caveats``, when it has any, are those of
@@ -130,23 +131,48 @@ def api_response(
             model.
 
     Returns:
-        The JSON response, labeled a preview, with its provenance and
-        caveats, and with Rubin identifiers as decimal strings.
+        The body, labeled a preview, with its provenance and caveats, and
+        with Rubin identifiers as decimal strings.
     """
-    return JsonResponse(
-        _identifiers_as_text(
-            {
-                "api_status": API_STATUS,
-                "provenance": {
-                    "service_version": settings.APP_VERSION,
-                    "contract_version": CONTRACT_VERSION,
-                    **(provenance or {}),
-                },
-                "caveats": [],
-                **payload,
-            }
-        )
+    return _identifiers_as_text(
+        {
+            "api_status": API_STATUS,
+            "provenance": {
+                "service_version": settings.APP_VERSION,
+                "contract_version": CONTRACT_VERSION,
+                **(provenance or {}),
+            },
+            "caveats": [],
+            **payload,
+        }
     )
+
+
+def api_response(
+    payload: dict[str, Any], provenance: dict[str, Any] | None = None
+) -> JsonResponse:
+    """Render a body as a successful API response.
+
+    Args:
+        payload: The body, as ``answer_body`` takes it.
+        provenance: As ``answer_body`` takes it.
+
+    Returns:
+        The JSON response.
+    """
+    return JsonResponse(answer_body(payload, provenance))
+
+
+def error_body(error: ApiError) -> dict[str, Any]:
+    """Give the body that reports an error, over REST and in chat.
+
+    Args:
+        error: The error.
+
+    Returns:
+        The contract's error body, labeled a preview.
+    """
+    return {"api_status": API_STATUS, **error.body()}
 
 
 def error_response(error: ApiError) -> JsonResponse:
@@ -158,15 +184,13 @@ def error_response(error: ApiError) -> JsonResponse:
     Returns:
         The response, with ``Retry-After`` when the error sets one.
     """
-    response = JsonResponse(
-        {"api_status": API_STATUS, **error.body()}, status=error.status
-    )
+    response = JsonResponse(error_body(error), status=error.status)
     if error.retry_after is not None:
         response["Retry-After"] = str(error.retry_after)
     return response
 
 
-def _set_statement_timeout(seconds: float) -> None:
+def set_statement_timeout(seconds: float) -> None:
     """Set the current transaction's ``statement_timeout``.
 
     The value lapses when the transaction ends. It is rounded up to whole
@@ -251,7 +275,7 @@ def run_guarded(
         with transaction.atomic():
             with connection.cursor() as cursor:
                 cursor.execute("SET TRANSACTION READ ONLY")
-            _set_statement_timeout(budget)
+            set_statement_timeout(budget)
             if heavy:
                 _take_heavy_slot()
             result = fn()

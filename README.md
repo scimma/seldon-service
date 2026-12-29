@@ -16,9 +16,11 @@ Today's pinned SELDON checkpoint is served by the reference package in
 `packages/seldon-reference-model/`. To bring a new release, see
 **[docs/guides/plugging-in-a-model.md](docs/guides/plugging-in-a-model.md)**.
 
-There is no web interface, REST API, or MCP interface yet. Products on demand
-are a Python call, `seldon.services.request_products`, that works only inside
-a worker image.
+Stored products are read on the website, through a read-only REST API, or from
+a chat assistant over MCP; see
+**[docs/guides/using-the-api.md](docs/guides/using-the-api.md)**. Products on
+demand, for photometry you give it, are a Python call,
+`seldon.services.request_products`, that works only inside a worker image.
 
 ## Running a forecast
 

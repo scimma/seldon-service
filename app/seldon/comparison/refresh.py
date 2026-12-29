@@ -222,13 +222,33 @@ def _refresh(
 def compared_deployments() -> list[int]:
     """Find the deployments whose flux forecasts are compared.
 
-    A live deployment is compared when it declares a flux-series head, so a
-    newly registered release is compared before its heads are enabled, or
-    when it has stored a flux forecast. Of more than two, the two registered
-    last are compared.
+    Of more than two live flux deployments, the two registered last are
+    compared.
 
     Returns:
         Their ids, earlier-registered first.
+    """
+    found = [d.pk for d in flux_deployments()]
+    if len(found) > COMPARED_MAX:
+        logger.warning(
+            "Comparison: %d live flux deployments; comparing only the %d "
+            "registered last (%s)",
+            len(found),
+            COMPARED_MAX,
+            ", ".join(str(pk) for pk in found[-COMPARED_MAX:]),
+        )
+    return found[-COMPARED_MAX:]
+
+
+def flux_deployments() -> list[ModelDeployment]:
+    """Find the live deployments that forecast fluxes.
+
+    A live deployment does when it declares a flux-series head, so a newly
+    registered release counts before its heads are enabled, or when it has
+    stored a flux forecast.
+
+    Returns:
+        The deployments, earlier-registered first.
     """
     live = list(
         ModelDeployment.objects.filter(retired_at__isnull=True).order_by(
@@ -248,18 +268,7 @@ def compared_deployments() -> list[int]:
         if undeclared
         else set()
     )
-    found = [
-        d.pk for d in live if d.pk in with_forecasts or _declares_flux(d.declaration)
-    ]
-    if len(found) > COMPARED_MAX:
-        logger.warning(
-            "Comparison: %d live flux deployments; comparing only the %d "
-            "registered last (%s)",
-            len(found),
-            COMPARED_MAX,
-            ", ".join(str(pk) for pk in found[-COMPARED_MAX:]),
-        )
-    return found[-COMPARED_MAX:]
+    return [d for d in live if d.pk in with_forecasts or _declares_flux(d.declaration)]
 
 
 def _declares_flux(declaration: Any) -> bool:

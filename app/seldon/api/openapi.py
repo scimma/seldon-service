@@ -338,7 +338,7 @@ def _operation(path: str, pattern: URLPattern) -> dict[str, Any]:
         description += (
             f" A request{which} is refused with `busy` while "
             f"{settings.API_LIMITS.heavy_request_limit} such requests, class "
-            "searches and lookups together, are already running."
+            "searches, lookups and chat reports together, are already running."
         )
     responses: dict[str, Any] = {
         "200": {
@@ -400,8 +400,8 @@ def openapi() -> dict[str, Any]:
         f"**Limits.** A request may run for {seconds:g} seconds. A lookup holds at "
         f"most {limits.api_lookup_max_objects} objects, a period at most "
         f"{limits.api_max_nights} nights. At most {limits.heavy_request_limit} "
-        "class searches and lookups of several objects run at once, for all "
-        f"callers together; over that the answer is `busy`, with "
+        "class searches, lookups of several objects and chat lookups or reports "
+        f"run at once, for all callers together; over that the answer is `busy`, with "
         f"{BUSY_RETRY_AFTER_SECONDS} seconds to wait. An unknown parameter is "
         "refused by name. The web server in front of the API also limits "
         "requests per address. Its `429` answer is outside the contract and has no "

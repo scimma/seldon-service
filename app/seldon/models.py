@@ -1060,3 +1060,31 @@ class ClassScoreState(models.Model):
     watermark = models.BigIntegerField(default=0)
     complete = models.BooleanField(default=False)
     refreshed_at = models.DateTimeField(null=True, blank=True)
+
+
+class ToolCall(models.Model):
+    """One call of a chat tool, kept to learn how the tools are used.
+
+    Nothing here says who called: no address, header, client name or session.
+    ``summarize_nights`` deletes a row after
+    ``settings.API_LIMITS.tool_call_retention_days``.
+
+    Attributes:
+        called_at: When the call was answered.
+        tool: The tool.
+        arguments: The arguments the tool declares, each cut to a fixed
+            length.
+        undeclared: The names, not the values, of any other arguments.
+        results: How many objects or nights the answer held; ``None`` for an
+            error or an answer that is not a list.
+        outcome: ``ok``, or the error's code.
+        seconds: How long the answer took.
+    """
+
+    called_at = models.DateTimeField(db_index=True)
+    tool = models.CharField(max_length=64)
+    arguments = models.JSONField(default=dict)
+    undeclared = models.JSONField(default=list)
+    results = models.PositiveIntegerField(null=True, blank=True)
+    outcome = models.CharField(max_length=64)
+    seconds = models.FloatField()

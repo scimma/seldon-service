@@ -1245,10 +1245,21 @@ SERVICE = response(
                     REST_LIMITS
                     | {"page_max": whole("Most entries on a page of a list.", 200)},
                 ),
-                "chat": record("In the chat tools.", REST_LIMITS),
+                "chat": record(
+                    "In the chat tools.",
+                    REST_LIMITS
+                    | {
+                        "result_max_characters": whole(
+                            "Most characters of JSON in one answer; a longer one "
+                            "is shortened and says so.",
+                            140000,
+                        )
+                    },
+                ),
                 "heavy_requests_at_once": whole(
-                    "Number of class searches and lookups of several objects that "
-                    "run at once, for all callers together.",
+                    "Number of class searches, REST lookups of several objects, "
+                    "and chat lookups and performance reports that run at once, "
+                    "for all callers together.",
                     2,
                 ),
                 "request_budget_seconds": number(

@@ -53,7 +53,7 @@ class ClassSearchEndpointTests(TestCase):
 
     def setUp(self) -> None:
         """Set the clock two nights after the detections."""
-        for module in ("api.views", "read.class_search"):
+        for module in ("api.parameters", "read.class_search"):
             clock = mock.patch(f"seldon.{module}.timezone.now", return_value=NOW)
             clock.start()
             self.addCleanup(clock.stop)

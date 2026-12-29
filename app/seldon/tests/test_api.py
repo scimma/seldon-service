@@ -201,7 +201,7 @@ class ObjectEndpointTests(ApiTestCase):
         """At 08:00 UTC on 16 November the current night is 15 November,
         so the default list runs from 13 to 15 November, 50 per page."""
         with mock.patch(
-            "seldon.api.views.timezone.now",
+            "seldon.api.parameters.timezone.now",
             return_value=datetime(2026, 11, 16, 8, tzinfo=UTC),
         ):
             body = get(self.client, "objects").json()
@@ -478,7 +478,7 @@ class NightEndpointTests(ApiTestCase):
     def test_default_summary_covers_the_last_fourteen_nights(self) -> None:
         """At 08:00 UTC on 16 November the summary runs 2 to 15 November."""
         with mock.patch(
-            "seldon.api.views.timezone.now",
+            "seldon.api.parameters.timezone.now",
             return_value=datetime(2026, 11, 16, 8, tzinfo=UTC),
         ):
             body = get(self.client, "nights").json()
@@ -553,7 +553,7 @@ class ComparisonEndpointTests(TestCase):
     def test_default_comparison_covers_the_last_thirty_nights(self) -> None:
         """At 08:00 UTC on 16 November the comparison runs from 17 October."""
         with mock.patch(
-            "seldon.api.views.timezone.now",
+            "seldon.api.parameters.timezone.now",
             return_value=datetime(2026, 11, 16, 8, tzinfo=UTC),
         ):
             body = get(self.client, "comparison").json()
@@ -567,7 +567,7 @@ class ComparisonEndpointTests(TestCase):
         """With periods limited to 10 nights, the 30-night default becomes
         10 nights, 6 to 15 November, instead of being refused."""
         with mock.patch(
-            "seldon.api.views.timezone.now",
+            "seldon.api.parameters.timezone.now",
             return_value=datetime(2026, 11, 16, 8, tzinfo=UTC),
         ):
             body = get(self.client, "comparison").json()

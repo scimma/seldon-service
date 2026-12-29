@@ -6,10 +6,11 @@ HPC allocation, and no training data. The checkpoint is baked into the image.
 
 The call is a Python function, `seldon.services.request_products`. It works
 only inside a worker image, because the service image holds no model: each
-model package runs in a worker image of its own. There is no web form, REST
-API, or MCP interface yet; the only HTTP endpoint is `/healthz`. Live alerts
-reach stored products through the forecast worker instead; see
-[Running the alert consumer](running-the-alert-consumer.md).
+model package runs in a worker image of its own. There is no web form or API
+for photometry you supply. Live alerts reach stored products through the
+forecast worker instead (see
+[Running the alert consumer](running-the-alert-consumer.md)), and those are
+read over the web; see [Using the API and the chat tools](using-the-api.md).
 
 ## Before you start
 

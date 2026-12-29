@@ -45,9 +45,17 @@ and publishes the images (see `docs/guides/releasing.md`).
   brokers and their cuts, the limits in force and what SELDON does not answer.
 - `GET /api/v0/openapi.json` describes every route, parameter, response
   member and code.
-- Class searches and lookups of several objects share a cap on how many run at
-  once (`SELDON_HEAVY_REQUEST_LIMIT`). Over it the answer is `503 busy` with
-  `Retry-After`.
+- Class searches, REST lookups of several objects, and the chat tools that read
+  forecasts share a cap on how many run at once (`SELDON_HEAVY_REQUEST_LIMIT`).
+  Over it the answer is `503 busy` with `Retry-After`.
+- Chat assistants can use SELDON over MCP at `/mcp`, without signing in. Four
+  read-only tools look objects up, find the top objects of a class, report how
+  the models are doing, and describe the service. Protocol 2026-07-28 and the
+  versions back to 2025-03-26 are served.
+- The `/connect` page says how to connect Claude and ChatGPT.
+- Each chat tool call leaves a record without who made it, for
+  `SELDON_TOOL_CALL_RETENTION_DAYS` days. `manage.py tool_calls` prints them,
+  and `SELDON_TOOL_CALL_RECORDING=false` turns them off.
 - The API's caps are settings (`SELDON_API_MAX_NIGHTS`,
   `SELDON_API_PAGE_MAX` and others in `env/.env.default`), so a deployment
   can change them without a release.
@@ -57,6 +65,12 @@ and publishes the images (see `docs/guides/releasing.md`).
 - Migration `0018_class_scores` adds the table class searches read, and
   `summarize_nights` fills it. Until the first fill is complete, a class
   search answers `503 service_unavailable`.
+- `/mcp` is the first address that reads a request body. Put a proxy in front
+  that buffers it and limits its size, so that a slow upload cannot hold a web
+  worker.
+- Migration `0019_tool_calls` adds the table of tool-call records, and
+  `summarize_nights` deletes the old ones. Set
+  `SELDON_TOOL_CALL_RETENTION_DAYS` on that job if it is not 90.
 - Set `SELDON_DESCRIBED_BROKERS` on the web server to the brokers the consumer
   reads. If the consumer's cuts are changed, set the same variables on the web
   server, which describes them.
