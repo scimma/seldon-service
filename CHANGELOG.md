@@ -8,6 +8,8 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-30
+
 ### Changed
 
 - Class search, over REST and in the chat tools, leaves out objects whose light
