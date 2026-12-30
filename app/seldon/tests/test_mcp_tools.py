@@ -70,6 +70,7 @@ class ToolTestCase(TestCase):
         bands: str = "gr",
         days: int = 3,
         sparse: bool = False,
+        negative: bool = False,
     ) -> None:
         """Store an object with both models' scores and flux forecasts.
 
@@ -80,6 +81,7 @@ class ToolTestCase(TestCase):
             bands: The bands forecast.
             days: How many days the forecasts span; they peak on the second.
             sparse: Whether the products have the sparse caveat.
+            negative: Whether they have the negative-flux caveat.
         """
         obj = RubinObject.objects.create(dia_object_id=number)
         detection = make_detection(obj, number % 10**9, OBSERVED)
@@ -101,7 +103,8 @@ class ToolTestCase(TestCase):
                     "product",
                     OBSERVED + timedelta(minutes=5),
                     payload=payload,
-                    caveats=("sparse_light_curve",) if sparse else (),
+                    caveats=("sparse_light_curve",) * sparse
+                    + ("negative_flux_only",) * negative,
                 )
 
     def call(self, name: str, **arguments: Any) -> dict[str, Any]:
@@ -320,6 +323,28 @@ class ClassSearchTests(ToolTestCase):
         self.assertEqual(theirs["model"], ranked["model"])
         self.assertEqual([o["dia_object_id"] for o in theirs["objects"]], ["2"])
 
+    def test_negative_flux_filter_is_passed_on(self) -> None:
+        """Objects with only negative flux are counted, ranked when asked
+        for with the caveat on each result, and the REST request for the
+        rest asks the same."""
+        for number, score in ((1, 0.9), (2, 0.8)):
+            self.store(number, [score, 0.5], negative=True)
+        without = self.search()
+        found = self.search(include_negative_flux=True, limit=1)
+
+        self.assertEqual([r["objects"] for r in without["lists"]], [[], []])
+        self.assertEqual(
+            [r["negative_flux_left_out"] for r in without["lists"]], [2, 2]
+        )
+        for part in ("classifications", "flux_forecasts"):
+            for result in found["forecasts"][0][part]:
+                self.assertEqual(
+                    [c["code"] for c in result["caveats"]], ["negative_flux_only"]
+                )
+        rest = urlsplit(found["shortened"][0]["rest"])
+        theirs = self.client.get(f"{rest.path}?{rest.query}").json()["lists"]
+        self.assertEqual([o["dia_object_id"] for o in theirs[0]["objects"]], ["2"])
+
     def test_chat_has_its_own_night_limit(self) -> None:
         """The chat's longest period is its own setting, not REST's."""
         self.limit(mcp_max_nights=5, api_max_nights=31)
@@ -341,6 +366,11 @@ class ClassSearchTests(ToolTestCase):
             ({"limit": True}, "invalid_parameter", "limit"),
             ({"limit": "5"}, "invalid_parameter", "limit"),
             ({"include_sparse": "yes"}, "invalid_parameter", "include_sparse"),
+            (
+                {"include_negative_flux": 1},
+                "invalid_parameter",
+                "include_negative_flux",
+            ),
             ({"from_night": "yesterday"}, "invalid_parameter", "from_night"),
             ({"from_night": "2026-01-01"}, "invalid_parameter", "from_night"),
             ({"package_name": ""}, "invalid_parameter", "package_name"),

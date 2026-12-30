@@ -28,6 +28,7 @@ class DescribeCaveatsTests(SimpleTestCase):
         """The figures and bands in the detail appear in the message."""
         for code, detail, expected in (
             ("sparse_light_curve", {"n_observations": 3, "min_points": 8}, ("3", "8")),
+            ("negative_flux_only", {"n_points": 59}, ("59", "negative")),
             (
                 "untrained_band",
                 {"bands": [["lsst", "u"], ["lsst", "y"]]},
@@ -51,8 +52,12 @@ class DescribeCaveatsTests(SimpleTestCase):
                     self.assertIn(text, message)
 
     def test_every_code_of_the_model_contract_has_a_message(self) -> None:
-        """A code added to the vocabulary needs a message here."""
-        self.assertEqual(set(MESSAGES), {code.value for code in CaveatCode})
+        """A code added to the vocabulary needs a message here, as does the
+        one the service adds to products itself."""
+        self.assertEqual(
+            set(MESSAGES),
+            {code.value for code in CaveatCode} | {"negative_flux_only"},
+        )
 
     def test_missing_detail_still_gives_a_message(self) -> None:
         """Without its details a known caveat keeps a plain sentence with no

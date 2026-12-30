@@ -35,6 +35,7 @@ from seldon.models import (
 )
 from seldon.read import (
     FLUX_UNIT,
+    IDENTIFIER_RULE,
     brokers_by,
     head_timelines,
     iso,
@@ -97,7 +98,7 @@ def object_forecasts(inputs: Sequence[str], param: str) -> list[dict[str, Any]]:
             entry |= _status("invalid") | {
                 "error": ApiError(
                     "invalid_parameter",
-                    f"{param}[{index}] must be a diaObjectId: decimal digits only.",
+                    f"{param}[{index}] must be a diaObjectId: {IDENTIFIER_RULE}.",
                     params=[f"{param}[{index}]"],
                 ).body()
             }

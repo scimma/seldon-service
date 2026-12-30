@@ -17,8 +17,9 @@ from seldon.api.guard import API_STATUS, CONTRACT_VERSION
 from seldon.config.api import BROKER_NAMES
 from seldon.domain.intake.delivery import BrokerRole
 from seldon.models import Detection, OutcomeClaim
-from seldon.read import FLUX_UNIT
+from seldon.read import FLUX_UNIT, IDENTIFIER_RULE
 from seldon.read.caveats import MESSAGES, SERVICE_CAVEATS
+from seldon.read.class_search import RANKING_CAVEAT
 from seldon.read.forecasts import STATUSES
 
 Schema = dict[str, Any]
@@ -211,6 +212,13 @@ PROBABILITIES = by_name(
     {"SNIa": 0.55, "SNIIn": 0.4, "SLSN": 0.05},
 )
 CAVEATS = items("What qualifies this part; empty when nothing does.", ref("Caveat"))
+#: For a part with parts of its own, whose caveats are not repeated on it.
+OUTER_CAVEATS = items(
+    "What qualifies this part as a whole; empty when nothing does. The caveats "
+    "of the parts inside it are only on those.",
+    ref("Caveat"),
+    examples=[[]],
+)
 OUTPUT_KIND = text(
     "What kind of result the head gives.",
     "class_probabilities",
@@ -437,7 +445,9 @@ COMPONENTS: dict[str, Schema] = {
             ),
             "peak": {
                 "description": "The predicted peak, when the maximum falls inside "
-                "the window; otherwise `null`.",
+                "the window; otherwise `null`. The window starts before the latest "
+                "observation, so the peak can be in the past. It can also be far "
+                "too faint to observe: check `ab_magnitude`.",
                 **nullable(ref("Brightness")),
             },
             "edge": {
@@ -467,7 +477,11 @@ COMPONENTS: dict[str, Schema] = {
         "One model's latest class probabilities for the object.",
         PART
         | {
-            "predicted_class": text("The most probable class.", "SNIa"),
+            "predicted_class": text(
+                "The class with the highest probability, however low that is. It "
+                "can be barely ahead of the others, so compare `probabilities`.",
+                "SNIa",
+            ),
             "probabilities": PROBABILITIES,
             "calibration": CALIBRATION,
             "caveats": CAVEATS,
@@ -521,7 +535,7 @@ COMPONENTS: dict[str, Schema] = {
                 enum=list(STATUSES),
             ),
             "message": text("The status, for a person.", STATUSES["forecast"]),
-            "caveats": CAVEATS,
+            "caveats": OUTER_CAVEATS,
             "error": record(
                 "Why the identifier could not be read.",
                 {
@@ -530,7 +544,8 @@ COMPONENTS: dict[str, Schema] = {
                     ),
                     "message": text(
                         "The reason, for a person.",
-                        "dia_object_ids[1] must be a diaObjectId: decimal digits only.",
+                        "dia_object_ids[1] must be a diaObjectId: "
+                        f"{IDENTIFIER_RULE}.",
                     ),
                     "retryable": flag("Whether a retry can help."),
                     "param": text("The input at fault.", "dia_object_ids[1]"),
@@ -592,8 +607,10 @@ ENVELOPE = {
         },
     ),
     "caveats": items(
-        "What qualifies the answer as a whole; empty when nothing does.",
+        "What qualifies the answer as a whole; empty when nothing does. The "
+        "caveats of its parts are only on those, so read them there.",
         ref("Caveat"),
+        examples=[[]],
     ),
 }
 
@@ -1064,12 +1081,16 @@ CLASS_SEARCH = response(
     "One ranked list per live model that knows the class. Scores of different "
     "models cannot be compared, so the lists are never merged.",
     {
+        "caveats": ENVELOPE["caveats"] | {"examples": [[RANKING_CAVEAT]]},
         "class": text("The class asked for, as it was sent.", "SNIIn"),
         "from_night": FROM_NIGHT,
         "to_night": TO_NIGHT,
         "limit": LIMIT,
         "offset": OFFSET,
         "include_sparse": flag("Whether sparse light curves' scores are ranked too."),
+        "include_negative_flux": flag(
+            "Whether scores from only negative flux are ranked too."
+        ),
         "scores_refreshed_at": text(
             f"When the scores were last refreshed, {UTC_TIME}.",
             "2026-11-15T08:00:00+00:00",
@@ -1089,7 +1110,12 @@ CLASS_SEARCH = response(
                         "observations.",
                         29,
                     ),
-                    "considered": whole("Number of objects ranked.", 12),
+                    "negative_flux_left_out": whole(
+                        "Number of the rest left out because every flux in their "
+                        "light curve is negative.",
+                        3,
+                    ),
+                    "considered": whole("Number of objects ranked.", 9),
                     "most_probable": whole(
                         "Number of the ranked objects whose most probable class is "
                         "this one. When it is close to `considered`, the model "
@@ -1099,7 +1125,7 @@ CLASS_SEARCH = response(
                     "covers_from_night": nullable(
                         NIGHT | {"description": "The first night the model covers."}
                     ),
-                    "caveats": CAVEATS,
+                    "caveats": OUTER_CAVEATS,
                     "objects": items(
                         "This page of objects, highest probability first.",
                         record(

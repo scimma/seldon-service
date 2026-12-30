@@ -3,8 +3,14 @@
 Each run reads the class products stored since the last one, in id order,
 and keeps per object, deployment and head the one whose detection is latest
 in ``(observed_mjd, dia_source_id)``. A row is replaced only by a later
-detection's scores, so reading a product again, or out of order, changes
-nothing.
+detection's scores, or when the same product's caveats have changed, so
+reading a product again, or out of order, changes nothing else.
+
+Before that, a run marks the products whose light curve has only negative flux
+and that do not say so yet: those stored before the forecast workers did this.
+When ``RULES_VERSION`` is raised, the next run starts over from the first
+product. Until it catches up, searches are answered from the scores as they
+stand.
 
 Product ids are handed out before their transactions commit, so a product
 with a low id can appear after a higher one has been read. The watermark
@@ -27,6 +33,7 @@ from django.db import connection, transaction
 from seldon_model_contract import OutputKind
 from seldon_model_contract.vocabulary import CaveatCode
 
+from seldon.domain.contract.negative_flux import NEGATIVE_FLUX_ONLY
 from seldon.models import (
     ClassScore,
     ClassScoreState,
@@ -40,6 +47,10 @@ logger = logging.getLogger(__name__)
 #: The advisory lock one refresh holds at a time; distinct from the
 #: consumer's, the summarizer's and the comparison refresher's locks.
 CLASS_SCORE_LOCK_KEY = 0x5E1D0_C1A55
+
+#: Raise it to have every stored product read again. Version 2 marks light
+#: curves with only negative flux.
+RULES_VERSION = 2
 
 #: How many products one batch reads.
 BATCH_PRODUCTS = 2000
@@ -113,6 +124,9 @@ def _refresh(
     # the two is then either read or still holds the watermark back.
     settled_before = _oldest_open_transaction() - SETTLED_AFTER
     state = ClassScoreState.objects.first() or ClassScoreState()
+    if state.rules_version != RULES_VERSION:
+        state.rules_version = RULES_VERSION
+        state.watermark = 0
     position = state.watermark
     settled = True
     read = 0
@@ -127,6 +141,7 @@ def _refresh(
         )
         with transaction.atomic():
             if batch:
+                _mark_negative_flux(batch[0][0], batch[-1][0])
                 _store_latest(batch[0][0], batch[-1][0])
                 position = batch[-1][0]
                 read += len(batch)
@@ -163,6 +178,37 @@ def _oldest_open_transaction() -> datetime:
         )
         (oldest,) = cursor.fetchone()
     return oldest
+
+
+def _mark_negative_flux(first: int, last: int) -> None:
+    """Add the negative-flux caveat to the products that lack it.
+
+    The rule is that of ``negative_flux_caveat``.
+
+    Args:
+        first: The lowest product id.
+        last: The highest product id.
+    """
+    table = connection.ops.quote_name(Product._meta.db_table)
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"""
+            UPDATE {table}
+            SET caveats = caveats || jsonb_build_array(jsonb_build_object(
+                'code', %s::text,
+                'detail', jsonb_build_object(
+                    'n_points', jsonb_array_length(light_curve -> 'points')
+                )
+            ))
+            WHERE id BETWEEN %s AND %s
+              AND NOT caveats @> jsonb_build_array(
+                  jsonb_build_object('code', %s::text)
+              )
+              AND jsonb_path_exists(light_curve, '$.points[*].flux ? (@ < 0)')
+              AND NOT jsonb_path_exists(light_curve, '$.points[*].flux ? (@ >= 0)')
+            """,
+            [NEGATIVE_FLUX_ONLY, first, last, NEGATIVE_FLUX_ONLY],
+        )
 
 
 def _store_latest(first: int, last: int) -> None:
@@ -221,6 +267,8 @@ def _store_latest(first: int, last: int) -> None:
             DO UPDATE SET {replaced}
             WHERE (EXCLUDED.observed_mjd, EXCLUDED.dia_source_id)
                 > ({score}.observed_mjd, {score}.dia_source_id)
+                OR (EXCLUDED.product_id = {score}.product_id
+                    AND EXCLUDED.caveats <> {score}.caveats)
             """,
             [
                 CaveatCode.SPARSE_LIGHT_CURVE.value,

@@ -17,6 +17,7 @@ from django.utils import timezone
 from seldon_model_contract import OutputKind
 
 from seldon.api.errors import ApiError
+from seldon.domain.contract.negative_flux import NEGATIVE_FLUX_ONLY
 from seldon.models import (
     ClassScore,
     ClassScoreState,
@@ -158,6 +159,7 @@ def class_search(
     package_name: str | None = None,
     package_version: str | None = None,
     include_sparse: bool = False,
+    include_negative_flux: bool = False,
 ) -> dict[str, Any]:
     """Rank objects by their latest score for a class, one list per live model.
 
@@ -171,6 +173,8 @@ def class_search(
         package_version: Only this version's list.
         include_sparse: Whether to rank scores that carry the
             sparse-light-curve caveat too.
+        include_negative_flux: Whether to rank scores computed from only
+            negative flux too.
 
     Returns:
         The class, period, paging and when the scores were refreshed; one
@@ -212,7 +216,16 @@ def class_search(
         )
 
     lists = [
-        _ranked(head, name, from_night, to_night, limit, offset, include_sparse)
+        _ranked(
+            head,
+            name,
+            from_night,
+            to_night,
+            limit,
+            offset,
+            include_sparse,
+            include_negative_flux,
+        )
         for head, name in offering
     ]
     _add_inputs(lists)
@@ -231,6 +244,7 @@ def class_search(
         "limit": limit,
         "offset": offset,
         "include_sparse": include_sparse,
+        "include_negative_flux": include_negative_flux,
         "scores_refreshed_at": iso(state.refreshed_at),
         "caveats": caveats,
         "lists": lists,
@@ -291,6 +305,7 @@ def _ranked(
     limit: int,
     offset: int,
     include_sparse: bool,
+    include_negative_flux: bool,
 ) -> dict[str, Any]:
     """Rank one model's objects.
 
@@ -302,10 +317,13 @@ def _ranked(
         limit: The most objects to list.
         offset: How many to skip.
         include_sparse: Whether to rank sparse scores too.
+        include_negative_flux: Whether to rank scores from only negative
+            flux too.
 
     Returns:
         The model, how many objects have their latest scores in the period,
-        how many of those were left out as sparse, how many were considered
+        how many of those were left out as sparse, how many of the rest for
+        having only negative flux, how many were considered
         and for how many of these the class is the most probable; the first
         night the head covers, with a caveat when that is after the period
         starts; and the page of objects.
@@ -317,9 +335,13 @@ def _ranked(
         observed_mjd__lt=utc_to_mjd(night_start(to_night + timedelta(days=1))),
         probabilities__has_key=name,
     )
-    considered = Q() if include_sparse else Q(sparse=False)
+    dense = Q() if include_sparse else Q(sparse=False)
+    considered = dense
+    if not include_negative_flux:
+        considered &= ~Q(caveats__contains=[{"code": NEGATIVE_FLUX_ONLY}])
     counts = rows.aggregate(
         in_period=Count("pk"),
+        dense=Count("pk", filter=dense),
         considered=Count("pk", filter=considered),
         most_probable=Count("pk", filter=considered & Q(predicted_class=name)),
     )
@@ -338,7 +360,8 @@ def _ranked(
         **head.label(),
         "class": name,
         "objects_in_period": counts["in_period"],
-        "sparse_left_out": counts["in_period"] - counts["considered"],
+        "sparse_left_out": counts["in_period"] - counts["dense"],
+        "negative_flux_left_out": counts["dense"] - counts["considered"],
         "considered": counts["considered"],
         "most_probable": counts["most_probable"],
         "covers_from_night": None if covers_from is None else covers_from.isoformat(),

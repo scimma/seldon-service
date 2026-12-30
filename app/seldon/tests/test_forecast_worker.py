@@ -53,6 +53,7 @@ from seldon.models import (
     Product as StoredProduct,
     ProductFailure,
 )
+from seldon.tests.test_alert_report import make_deployment, make_outcome
 from seldon.tests.test_intake_engine import (
     ABOVE,
     OBJECT_ID,
@@ -524,6 +525,31 @@ class OutcomeTests(TestCase):
         self.assertIn("cosmic_weather", text)
         self.assertIn("solar_conjunction", text)
         self.assertNotIn("sparse_light_curve", text)
+
+    def test_negative_flux_only_adds_a_caveat(self) -> None:
+        """Every product made from a light curve with only negative flux
+        gets the service's caveat after the package's own; one with a flux
+        of zero gets none."""
+        own = Caveat("sparse_light_curve", {"n_observations": 1, "min_points": 3})
+        for fluxes, codes in (
+            ((-5.0, -0.5), ["sparse_light_curve", "negative_flux_only"]),
+            ((-5.0, 0.0), ["sparse_light_curve"]),
+        ):
+            with self.subTest(fluxes=fluxes):
+                (detection,) = owe(1, first=len(codes))
+                deployment = make_deployment(f"9.0.{len(codes)}")
+                claim = make_outcome(detection, deployment, FLUX, "due")
+                store._store_product(
+                    claim,
+                    claim,
+                    Product(OutputKind.NAMED_VALUES, {"values": {}}, (own,)),
+                    {"points": [{"flux": flux} for flux in fluxes]},
+                    "test",
+                )
+                stored = StoredProduct.objects.get(claim=claim)
+                self.assertEqual([c["code"] for c in stored.caveats], codes)
+                if len(codes) == 2:
+                    self.assertEqual(stored.caveats[1]["detail"], {"n_points": 2})
 
     def test_codes_added_in_contract_1_1_are_known_and_not_logged(self) -> None:
         """The flux head returns truncated_light_curve and classification

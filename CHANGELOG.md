@@ -8,6 +8,37 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+### Changed
+
+- Class search, over REST and in the chat tools, leaves out objects whose light
+  curve has only negative flux, meaning they were always fainter than in
+  Rubin's reference image. Each list counts them in `negative_flux_left_out`,
+  and `include_negative_flux=true` ranks them.
+- Asking for an object or a forecast SELDON does not have answers `not_found`
+  with `param` or `params`, which an unknown path does not have.
+
+### Added
+
+- A model result computed from only negative flux carries the caveat
+  `negative_flux_only` wherever it is shown.
+
+### Fixed
+
+- The OpenAPI document says that a caveat is given only on the part it
+  qualifies, and its examples no longer repeat one at every level. It also
+  states the size limit of an identifier, what `package_name` does alone, what
+  the class abbreviations mean, and that a predicted class can be barely ahead
+  and a predicted peak in the past or too faint to observe.
+- The `/connect` page says that its Claude steps are for a browser.
+
+### Deployment
+
+- Migration `0020_class_score_rules_version` makes `summarize_nights` read every
+  stored result once more, to mark those with only negative flux. That can take
+  several runs. Class searches keep answering meanwhile, but still rank the
+  objects not yet marked and gain no new scores; `scores_refreshed_at` moves
+  again once it is done.
+
 ## [0.9.0] - 2026-12-29
 
 ### Changed

@@ -446,7 +446,8 @@ class Product(models.Model):
         output_kind: The contract output kind of ``payload``.
         payload: The head's output, as the package returned it.
         caveats: Why to read it with care: a list of ``code`` and
-            ``detail`` objects.
+            ``detail`` objects. Those the package returned, and the
+            service's own ``negative_flux_only``.
         light_curve: The packet the package was given.
         app_version: The service release that stored it.
         stored_at: When it was stored.
@@ -1055,11 +1056,15 @@ class ClassScoreState(models.Model):
             including any whose transaction was still open at the time.
         complete: Whether a run has ever read every product.
         refreshed_at: When the last run that read every product started.
+        rules_version: Which version of the rules the products up to the
+            watermark were read by; see ``seldon.read.class_store``.
     """
 
     watermark = models.BigIntegerField(default=0)
     complete = models.BooleanField(default=False)
     refreshed_at = models.DateTimeField(null=True, blank=True)
+    # The database default lets the release before this field insert a row.
+    rules_version = models.PositiveSmallIntegerField(default=1, db_default=1)
 
 
 class ToolCall(models.Model):

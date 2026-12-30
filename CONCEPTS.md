@@ -62,7 +62,7 @@ One product a model package can produce from an object, such as a flux forecast 
 The probability a **Model deployment** gives an object for one named class. It is a model output, not a measured likelihood, unless the model has a published calibration, so scores order objects only within one deployment and are never merged across deployments.
 
 ### Caveat
-A validity note the model package attaches to a product it returned, such as a forecast outside the release's validated range. The package decides caveats and refusals; the service stores and passes them on unchanged.
+A validity note the model package attaches to a product it returned, such as a forecast outside the release's validated range. The package decides caveats and refusals; the service stores and passes them on unchanged. The service adds one of its own to a stored product, `negative_flux_only`: every flux in the light curve is negative, so the object was always fainter than in Rubin's reference image and the model's answer may mean nothing.
 
 ### Validated range
 The span of input a **decoder head** was trained and checked on: its minimum and maximum number of points and its longest evaluation span. A package may declare it per head; a product computed from input outside it must carry the matching **caveat** or be refused.

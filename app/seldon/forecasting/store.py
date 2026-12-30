@@ -33,6 +33,7 @@ from django.db.models import F, Max, Min, Q
 from django.utils import timezone
 from seldon_model_contract import Product, Refusal
 
+from seldon.domain.contract.negative_flux import negative_flux_caveat
 from seldon.intake.retention import hold_claims_lock_shared
 from seldon.models import (
     Detection,
@@ -428,7 +429,10 @@ def _store_product(
     light_curve: dict | None,
     app_version: str,
 ) -> None:
-    """Store a product exactly as returned and close its claim.
+    """Store a product as returned and close its claim.
+
+    The service adds one caveat of its own, when the light curve has only
+    negative flux.
 
     Args:
         claim: The locked claim.
@@ -447,11 +451,12 @@ def _store_product(
                 leased.head,
                 leased.detection.dia_source_id,
             )
+    own = negative_flux_caveat(light_curve or {})
     StoredProduct.objects.create(
         claim=claim,
         output_kind=data["kind"],
         payload=data["payload"],
-        caveats=data["caveats"],
+        caveats=[*data["caveats"], *([own] if own else [])],
         light_curve=light_curve or {},
         app_version=app_version,
     )
