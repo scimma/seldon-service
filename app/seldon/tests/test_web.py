@@ -175,6 +175,7 @@ class PageTests(TestCase):
         self.assertContains(response, "<code>https://seldon.example.org/mcp</code>")
         self.assertContains(response, "deleted after 45 days")
         self.assertContains(response, "This interface is a preview")
+        self.assertContains(response, "These steps are for Claude in a browser")
         self.assertContains(response, 'href="/api/v0/openapi.json"')
 
     def test_connect_page_when_nothing_is_recorded(self) -> None:

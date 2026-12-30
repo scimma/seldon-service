@@ -41,7 +41,11 @@ ERROR_CODES = {
         "the same request will fail again.",
     ),
     "not_found": ErrorCode(
-        404, False, "The path, or the resource it names, does not exist."
+        404,
+        False,
+        "The path, or the resource it names, does not exist. For a missing "
+        "resource `param` or `params` names what identified it; for an unknown "
+        "path neither is given.",
     ),
     "method_not_allowed": ErrorCode(
         405, False, "The method is not supported on this path."

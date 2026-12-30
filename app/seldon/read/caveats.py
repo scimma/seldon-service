@@ -11,6 +11,8 @@ from typing import Any
 
 from seldon_model_contract.vocabulary import CaveatCode
 
+from seldon.domain.contract.negative_flux import NEGATIVE_FLUX_ONLY
+
 #: Per code, a message that uses its details and one for when they are missing.
 MESSAGES = {
     CaveatCode.SPARSE_LIGHT_CURVE.value: (
@@ -37,9 +39,17 @@ MESSAGES = {
         "{n_observations} points.",
         "The model used fewer points than the object has.",
     ),
+    NEGATIVE_FLUX_ONLY: (
+        "All {n_points} flux measurements in the light curve are negative: the "
+        "object was always fainter than in Rubin's reference image. The model's "
+        "answer may mean nothing, however high its score.",
+        "Every flux measurement in the light curve is negative: the object was "
+        "always fainter than in Rubin's reference image. The model's answer may "
+        "mean nothing, however high its score.",
+    ),
 }
 
-#: The message of a code outside the vocabulary.
+#: The message of a code without an entry above.
 UNKNOWN_MESSAGE = (
     "The model package attached this caveat; its code is not one the service "
     "has a description for."

@@ -225,6 +225,25 @@ class DocumentTests(TestCase):
                     [],
                 )
 
+    def test_examples_give_a_caveat_only_where_it_belongs(self) -> None:
+        """A result's caveat is not repeated on its entry, its list or the
+        answer, as in real answers."""
+        paths = self.document()["paths"]
+        lookup, search = (
+            paths[path]["get"]["responses"]["200"]["content"]["application/json"][
+                "example"
+            ]
+            for path in ("/forecasts", "/class-search")
+        )
+        entry = lookup["results"][0]
+        for outer in (lookup, entry, search["lists"][0]):
+            self.assertEqual(outer["caveats"], [])
+        self.assertEqual(
+            [c["code"] for c in search["caveats"]], ["uncalibrated_ranking"]
+        )
+        for part in (entry["classifications"][0], search["lists"][0]["objects"][0]):
+            self.assertEqual(part["caveats"][0]["code"], "sparse_light_curve")
+
     def test_limits_follow_the_settings(self) -> None:
         """Changing a cap changes the number in the document."""
         settings = ApiSettings(
@@ -453,4 +472,6 @@ class ResponseTests(ApiTestCase):
         self.assert_documented("/objects", "objects", 400, nonesuch="1")
         self.assert_documented("/objects", "objects", 400, nonesuch="1", other="2")
         self.assert_documented("/objects", "objects", 400, limit="100000")
-        self.assert_documented("/objects/{dia_object_id}", "objects/77", 404)
+        missing = self.assert_documented("/objects/{dia_object_id}", "objects/77", 404)
+        self.assertEqual(missing["param"], "dia_object_id")
+        self.assertNotIn("param", get(self.client, "nonesuch").json())

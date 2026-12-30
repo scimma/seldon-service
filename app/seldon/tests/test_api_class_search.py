@@ -31,11 +31,12 @@ class ClassSearchEndpointTests(TestCase):
 
     @classmethod
     def setUpTestData(cls) -> None:
-        """Objects 1, 2 and 3 score 0.9, 0.8 and 0.7 for SNIb/c in both
-        models; object 3's light curve is sparse."""
+        """Objects 1 to 4 score 0.9, 0.8, 0.7 and 0.6 for SNIb/c in both
+        models; object 3's light curve is sparse, and object 4's has only
+        negative flux."""
         deployments = make_deployment("1.0.0"), make_deployment("2.0.0")
         observed = at("2026-11-20 04:00:00")
-        for number, score in ((1, 0.9), (2, 0.8), (3, 0.7)):
+        for number, score in ((1, 0.9), (2, 0.8), (3, 0.7), (4, 0.6)):
             detection = make_detection(
                 RubinObject.objects.create(dia_object_id=number), number * 10, observed
             )
@@ -47,7 +48,10 @@ class ClassSearchEndpointTests(TestCase):
                     "product",
                     observed,
                     payload={"probabilities": {"SNIb/c": score, "SNIa": 1 - score}},
-                    caveats=("sparse_light_curve",) if number == 3 else (),
+                    caveats={
+                        3: ("sparse_light_curve",),
+                        4: ("negative_flux_only",),
+                    }.get(number, ()),
                 )
         refresh_class_scores(NOW, timedelta(seconds=60))
 
@@ -96,6 +100,7 @@ class ClassSearchEndpointTests(TestCase):
         )
         self.assertEqual((body["limit"], body["offset"]), (10, 0))
         self.assertEqual(body["lists"][0]["sparse_left_out"], 1)
+        self.assertEqual(body["lists"][0]["negative_flux_left_out"], 1)
 
     def test_empty_model_name_is_refused(self) -> None:
         """A name left blank does not widen the search to every model."""
@@ -111,10 +116,12 @@ class ClassSearchEndpointTests(TestCase):
         self.assertEqual([f["dia_object_id"] for f in body["forecasts"]], ["2"])
 
     def test_sparse_scores_and_one_model_on_request(self) -> None:
-        """Both options reach the search."""
+        """The options reach the search."""
         body = self.search(include_sparse="true", package_version="2.0.0")
 
         self.assertEqual(self.ranked(body), [["1", "2", "3"]])
+        body = self.search(include_negative_flux="true", package_version="2.0.0")
+        self.assertEqual(self.ranked(body), [["1", "2", "4"]])
 
     def test_unusable_values_are_refused_by_name(self) -> None:
         """A missing class, a page over the maximum, a value that is not
@@ -123,6 +130,7 @@ class ClassSearchEndpointTests(TestCase):
             ({"class": ""}, "class"),
             ({"limit": "51"}, "limit"),
             ({"include_sparse": "yes"}, "include_sparse"),
+            ({"include_negative_flux": "yes"}, "include_negative_flux"),
             ({"class": "nonesuch"}, "class"),
             ({"from_night": "2026-01-01"}, "from_night"),
         ):

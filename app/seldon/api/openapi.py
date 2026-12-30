@@ -29,11 +29,20 @@ from seldon.api.views import (
     OBJECT_NIGHTS,
     SUMMARY_NIGHTS,
 )
+from seldon.read import IDENTIFIER_RULE
 from seldon.read.class_search import CLASS_SEARCH_NIGHTS
 from seldon.read.links import site_url
 from seldon.read.service import DOES_NOT_ANSWER, NIGHT_DEFINITION, PURPOSE
 
 OPENAPI_VERSION = "3.1.0"
+
+#: What the abbreviations of the classes stand for.
+CLASS_NAMES = (
+    "Among the names: KN is a kilonova, TDE a tidal disruption event, SLSN a "
+    "superluminous supernova, PISN a pair-instability supernova, ILOT an "
+    "intermediate-luminosity optical transient, and CART a calcium-rich "
+    "transient; the others are supernova types."
+)
 
 #: Said of each route whose parts can come from different models.
 PER_PART = (
@@ -138,7 +147,9 @@ ROUTES = {
         "Gives one list per live model that knows the class, by each object's "
         "latest scores, and the forecasts of every object listed. The order is "
         "by an uncalibrated model score, not by likelihood or follow-up "
-        "priority. It answers `service_unavailable` until the scores are first "
+        "priority. Scores computed from too few observations, or from only "
+        "negative flux, are left out and counted unless asked for. It answers "
+        "`service_unavailable` until the scores are first "
         "built. When no model asked for has scores yet, `lists` is empty and a "
         "caveat says so." + PER_PART,
         schemas.CLASS_SEARCH,
@@ -228,7 +239,8 @@ def _parameter(name: str, route: Route) -> Schema:
             "description": "The `diaObjectId`s, separated by commas; at most "
             f"{limits.api_lookup_max_objects}. Every item counts and gets an "
             "entry, also one that is repeated, empty or malformed. Spaces "
-            "around an item are ignored.",
+            "around an item are ignored, and the commas may be percent-encoded. "
+            f"An identifier is {IDENTIFIER_RULE}.",
             "schema": {"type": "string"},
             "example": schemas.OBJECT_ID,
             "required": True,
@@ -236,19 +248,32 @@ def _parameter(name: str, route: Route) -> Schema:
         "class": {
             "description": "The class, in any letter case. Percent-encode a "
             "slash: `SNIb%2Fc`. An unknown class is refused with the list of "
-            "known ones, which `/service` gives too.",
+            "known ones, which `/service` gives too. The models do not all know "
+            f"the same classes. {CLASS_NAMES}",
             "schema": {"type": "string"},
             "example": "SNIIn",
             "required": True,
         },
         "package_name": {
-            "description": "The model's name, as `model.name` gives it.",
+            "description": "The model's name, as `model.name` gives it."
+            + (
+                " Without `package_version`, every live version of it is searched; "
+                "without either, every live model."
+                if route is ROUTES["class_search"]
+                else ""
+            ),
             "schema": {"type": "string"},
             "example": schemas.MODEL_NAME,
             "required": route is ROUTES["forecast"],
         },
         "package_version": {
-            "description": "The model's version, as `model.version` gives it.",
+            "description": "The model's version, as `model.version` gives it."
+            + (
+                " Without `package_name`, every live model with this version is "
+                "searched."
+                if route is ROUTES["class_search"]
+                else ""
+            ),
             "schema": {"type": "string"},
             "example": schemas.MODEL_VERSION,
             "required": route is ROUTES["forecast"],
@@ -268,6 +293,14 @@ def _parameter(name: str, route: Route) -> Schema:
             "description": "Whether to rank scores computed from fewer "
             "observations than the model was trained on. They are left out and "
             "counted by default.",
+            "schema": {"type": "boolean", "default": False},
+            "example": False,
+        },
+        "include_negative_flux": {
+            "description": "Whether to rank scores computed from light curves in "
+            "which every flux is negative, so that the object was always fainter "
+            "than in Rubin's reference image. They are left out and counted by "
+            "default, because the models' answers for them may mean nothing.",
             "schema": {"type": "boolean", "default": False},
             "example": False,
         },
@@ -395,6 +428,10 @@ def openapi() -> dict[str, Any]:
         "and `status`, never on `message`. Ignore members you do not know. "
         "Rubin identifiers are decimal strings, because they are too large for "
         "a JavaScript number.",
+        "**Caveats.** A caveat is given once, on the part it qualifies, and is not "
+        "repeated on the parts around it. Read the `caveats` of every part you "
+        "use: the answer, each list or entry, and each model result. An empty "
+        "list on the answer does not mean that its parts have none.",
         "**Scores.** Every class probability is marked `uncalibrated`: it is a "
         "model score, not a likelihood.",
         f"**Limits.** A request may run for {seconds:g} seconds. A lookup holds at "

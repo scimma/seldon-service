@@ -55,6 +55,10 @@ SETTLED = {
 }
 
 
+#: What :func:`parse_whole` accepts, for the errors that refuse an identifier.
+IDENTIFIER_RULE = "1 to 19 decimal digits, below 2^63"
+
+
 def parse_whole(text: str) -> int | None:
     """Read a whole number, such as a Rubin identifier, in decimal digits.
 

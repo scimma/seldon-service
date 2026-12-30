@@ -56,6 +56,7 @@ class ClassSearchTests(TestCase):
         deployment: ModelDeployment | None = None,
         observed: datetime = at("2026-11-20 04:00:00"),
         sparse: bool = False,
+        negative: bool = False,
         **probabilities: float,
     ) -> Product:
         """Store one class product for a new detection of an object.
@@ -65,6 +66,7 @@ class ClassSearchTests(TestCase):
             deployment: The model; the reference by default.
             observed: When the detection was observed.
             sparse: Whether the product has the sparse caveat.
+            negative: Whether it has the negative-flux caveat.
             **probabilities: The class probabilities.
 
         Returns:
@@ -81,7 +83,8 @@ class ClassSearchTests(TestCase):
             "product",
             observed + timedelta(minutes=5),
             payload={"probabilities": probabilities},
-            caveats=("sparse_light_curve",) if sparse else (),
+            caveats=("sparse_light_curve",) * sparse
+            + ("negative_flux_only",) * negative,
         ).product
 
     def search(self, name: str = "SNIIn", **kwargs: Any) -> dict[str, Any]:
@@ -226,6 +229,38 @@ class ClassSearchTests(TestCase):
 
         self.assertEqual((len(ranked["objects"]), ranked["considered"]), (3, 3))
         self.assertEqual(ranked["most_probable"], 0)
+
+    def test_negative_flux_is_left_out_and_counted(self) -> None:
+        """An object with only negative flux is not ranked unless asked for.
+        One that is sparse too is counted once, as sparse, and as negative
+        when sparse ones are asked for, so the counts always add up."""
+        self.score(1, negative=True, SNIIn=0.9, SNIa=0.1)
+        self.score(2, SNIIn=0.8, SNIa=0.2)
+        self.score(3, negative=True, sparse=True, SNIIn=0.7, SNIa=0.3)
+
+        names = (
+            "objects_in_period",
+            "sparse_left_out",
+            "negative_flux_left_out",
+            "considered",
+            "most_probable",
+        )
+        for options, counts, listed in (
+            ({}, [3, 1, 1, 1, 1], [2]),
+            ({"include_sparse": True}, [3, 0, 2, 1, 1], [2]),
+            ({"include_negative_flux": True}, [3, 1, 0, 2, 2], [1, 2]),
+            (
+                {"include_sparse": True, "include_negative_flux": True},
+                [3, 0, 0, 3, 3],
+                [1, 2, 3],
+            ),
+        ):
+            with self.subTest(options=options):
+                (ranked,) = self.search(**options)["lists"]
+                self.assertEqual([ranked[n] for n in names], counts)
+                self.assertEqual(
+                    [o["dia_object_id"] for o in ranked["objects"]], listed
+                )
 
     def test_sparse_scores_are_left_out_and_counted(self) -> None:
         """Of two dense and one sparse object, the sparse one is left out

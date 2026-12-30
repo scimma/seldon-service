@@ -242,13 +242,16 @@ def object_page(request: HttpRequest, dia_object_id: str) -> HttpResponse:
         The object's detail.
 
     Raises:
-        ApiError: ``not_found`` (404) if it was never received.
+        ApiError: ``not_found`` (404) if there is no record of it.
     """
     found = object_detail(_identifier(dia_object_id, "dia_object_id"))
     if found is None:
         raise ApiError(
             "not_found",
-            f"No object with diaObjectId {dia_object_id} has been received.",
+            f"SELDON has no record of diaObjectId {dia_object_id}. Either no "
+            "broker delivered it, or it did not qualify and was dropped. It may "
+            "still exist in Rubin data.",
+            params=["dia_object_id"],
         )
     return api_response(found)
 
@@ -290,6 +293,13 @@ def forecast(
             "not_found",
             f"Object {dia_object_id} has no flux forecast for diaSourceId "
             f"{dia_source_id} from that deployment head.",
+            params=[
+                "dia_object_id",
+                "dia_source_id",
+                "package_name",
+                "package_version",
+                "head",
+            ],
         )
     provenance = {name: found.pop(name) for name in ("model", "input")}
     return api_response(found, provenance=provenance)
@@ -404,6 +414,7 @@ def forecasts(request: HttpRequest) -> HttpResponse:
         "limit",
         "offset",
         "include_sparse",
+        "include_negative_flux",
     ),
     heavy=lambda request: True,
 )
@@ -438,6 +449,7 @@ def ranked_objects(request: HttpRequest) -> HttpResponse:
             package_name=_optional_text(request, "package_name"),
             package_version=_optional_text(request, "package_version"),
             include_sparse=_flag(request, "include_sparse"),
+            include_negative_flux=_flag(request, "include_negative_flux"),
         )
     )
 

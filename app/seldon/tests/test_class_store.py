@@ -115,6 +115,60 @@ class RefreshTests(TestCase):
         self.assertEqual(ClassScore.objects.values().get(), before)
         self.assertFalse(ClassScore.objects.get().sparse)
 
+    def test_products_stored_before_the_rule_are_marked(self) -> None:
+        """Scores built by the first rules are read again: of products with
+        only negative flux, mixed flux and no point, the first alone gets
+        the caveat, on the product and its scores, and only once."""
+        products = {}
+        for number, fluxes in ((1, [-5.0, -0.1]), (2, [-5.0, 0.0]), (3, [])):
+            obj = RubinObject.objects.create(dia_object_id=number)
+            product = self.store(
+                make_detection(obj, number, at("2026-11-12 04:00:00")),
+                caveats=("sparse_light_curve",),
+            )
+            Product.objects.filter(pk=product.pk).update(
+                light_curve={"points": [{"flux": f} for f in fluxes]}
+            )
+            products[number] = product
+        with mock.patch.object(class_store, "_mark_negative_flux"):
+            refresh_class_scores(NOW, CAP)
+        ClassScoreState.objects.update(rules_version=1)
+        self.assertGreater(ClassScoreState.objects.get().watermark, 0)
+
+        refresh_class_scores(NOW, CAP)
+        ClassScoreState.objects.update(watermark=0)
+        refresh_class_scores(NOW, CAP)
+
+        sparse = {"code": "sparse_light_curve", "detail": {}}
+        negative = {"code": "negative_flux_only", "detail": {"n_points": 2}}
+        for number, caveats in (
+            (1, [sparse, negative]),
+            (2, [sparse]),
+            (3, [sparse]),
+        ):
+            with self.subTest(number=number):
+                products[number].refresh_from_db()
+                self.assertEqual(products[number].caveats, caveats)
+                row = ClassScore.objects.get(product=products[number])
+                self.assertEqual(row.caveats, caveats)
+        self.assertEqual(ClassScoreState.objects.get().rules_version, 2)
+
+    def test_reading_again_continues_over_several_runs(self) -> None:
+        """A run stopped by its cap while reading again does not start over
+        the next time, and searches stay possible."""
+        self.store(self.early)
+        self.store(self.late)
+        refresh_class_scores(NOW, CAP)
+        ClassScoreState.objects.update(rules_version=1)
+
+        with mock.patch.object(class_store, "BATCH_PRODUCTS", 1):
+            first = refresh_class_scores(NOW, timedelta(0))
+            self.assertTrue(ClassScoreState.objects.get().complete)
+            second = refresh_class_scores(NOW, CAP)
+
+        self.assertEqual(first, RefreshResult(read=1, caught_up=False))
+        self.assertEqual(second, RefreshResult(read=1, caught_up=True))
+
     def test_each_deployment_has_its_own_row(self) -> None:
         """Two deployments' scores for one object are two rows."""
         self.store(self.early)

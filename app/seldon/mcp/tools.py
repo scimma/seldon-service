@@ -323,6 +323,9 @@ def _find_top_objects(arguments: Arguments) -> Outcome:
     include_sparse = arguments.get("include_sparse", False)
     if not isinstance(include_sparse, bool):
         raise invalid("include_sparse", "true or false")
+    include_negative_flux = arguments.get("include_negative_flux", False)
+    if not isinstance(include_negative_flux, bool):
+        raise invalid("include_negative_flux", "true or false")
     wanted = _text(arguments, "class")
     package_name = _text(arguments, "package_name")
     package_version = _text(arguments, "package_version")
@@ -337,6 +340,7 @@ def _find_top_objects(arguments: Arguments) -> Outcome:
                 package_name=package_name,
                 package_version=package_version,
                 include_sparse=include_sparse,
+                include_negative_flux=include_negative_flux,
             ),
             heavy=True,
         )
@@ -361,6 +365,9 @@ def _find_top_objects(arguments: Arguments) -> Outcome:
                         "package_name": package_name,
                         "package_version": package_version,
                         "include_sparse": "true" if include_sparse else None,
+                        "include_negative_flux": (
+                            "true" if include_negative_flux else None
+                        ),
                         "limit": limits.api_class_search_default,
                         "offset": limit,
                     },
@@ -472,7 +479,9 @@ def _search_description() -> str:
         "`probability` with `predicted_class` and say so. A list shorter than "
         "asked for means that there are no more objects. Objects with fewer "
         "observations than the model was trained on are left out and counted "
-        "in `sparse_left_out`. Models in `not_offering` do not know the class. "
+        "in `sparse_left_out`; those that were always fainter than in Rubin's "
+        "reference image, for which the models' answers may mean nothing, in "
+        "`negative_flux_left_out`. Models in `not_offering` do not know the class. "
         f"{UNCALIBRATED_NOTE} {SEPARATE_NOTE} The order is not a follow-up "
         "priority. Say which period was searched. Gives "
         f"{limits.mcp_class_search_default} objects per model by default, "
@@ -571,6 +580,12 @@ def _search_properties() -> dict[str, dict[str, Any]]:
             "default": False,
             "description": "Whether to rank scores computed from fewer "
             "observations than the model was trained on too.",
+        },
+        "include_negative_flux": {
+            "type": "boolean",
+            "default": False,
+            "description": "Whether to rank scores computed from only negative "
+            "flux too.",
         },
     }
 
