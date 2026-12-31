@@ -33,7 +33,6 @@ from seldon.comparison.compute import (
     ComparedRow,
     ForecastRef,
     compare_object,
-    packet_end,
     pair_rows,
 )
 from seldon.models import (
@@ -56,6 +55,19 @@ REFRESH_LOCK_KEY = 0x5E1D0_C0A9E
 
 #: Objects with more flux forecasts than this are logged when refreshed.
 MANY_FORECASTS = 200
+
+#: The time of the last point in a forecast's stored packet, found by the
+#: database; null when the packet lists no points. An object followed for a
+#: season has a thousand forecasts, each holding a packet of well over a
+#: thousand points, so the packets themselves are never fetched here.
+PACKET_LAST_TIME = models.Func(
+    models.F("light_curve"),
+    template=(
+        "(SELECT max((point_time #>> '{}')::float8) FROM "
+        "jsonb_path_query(%(expressions)s, '$.points[*].time') AS point_time)"
+    ),
+    output_field=models.FloatField(null=True),
+)
 
 Fingerprint = tuple[int, int, int, int]
 
@@ -379,8 +391,10 @@ def _refresh_object(
             head=product["claim__head"],
             dia_source_id=product["claim__detection__dia_source_id"],
             observed_mjd=product["claim__detection__observed_mjd"],
-            packet_end_mjd=packet_end(
-                product["light_curve"], product["claim__detection__observed_mjd"]
+            packet_end_mjd=(
+                product["claim__detection__observed_mjd"]
+                if product["packet_last_time"] is None
+                else product["packet_last_time"]
             ),
         )
         for product in Product.objects.filter(
@@ -388,10 +402,11 @@ def _refresh_object(
             claim__detection__rubin_object__dia_object_id=object_id,
             claim__deployment_id__in=compared,
         )
+        .annotate(packet_last_time=PACKET_LAST_TIME)
         .order_by("stored_at", "pk")
         .values(
             "id",
-            "light_curve",
+            "packet_last_time",
             "claim__deployment_id",
             "claim__head",
             "claim__detection__dia_source_id",
