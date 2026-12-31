@@ -123,10 +123,7 @@ reference package and will not work:
 | `SELDON_TORCH_THREADS` | the container's CPU limit | honoured before the first model load |
 
 `seldon_core` v1.3.0 is published from the public `skai-institute/seldon`
-repository at tag `v1.3.0`. The image currently installs it from the private
-TFM repository at the same tag name. The two trees hold the same library code
-(the public repository is a filtered mirror kept in step by its sync tool),
-but this assumes their `v1.3.0` tags agree.
+repository at tag `v1.3.0`, and the image installs it from there.
 
 Install `seldon_core` from git before this package, as the image does. PyPI
 hosts an unrelated `seldon-core` 1.3.0 (SeldonIO's serving client) that pip

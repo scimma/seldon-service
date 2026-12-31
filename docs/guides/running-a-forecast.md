@@ -15,8 +15,8 @@ read over the web; see [Using the API and the chat tools](using-the-api.md).
 ## Before you start
 
 You need the reference model's worker image, `seldon-forecaster-reference:latest`.
-Building it needs read access to the private `seldon_core` repository; see
-"Building the images" in the [README](../../README.md). Check that you have it:
+To build it, see "Building the images" in the [README](../../README.md). Check
+that you have it:
 
 ```console
 $ docker images seldon-forecaster-reference

@@ -78,6 +78,16 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(chosen("README.md", "app/seldon/models.py"), EVERYTHING)
 
 
+class ReasonTests(unittest.TestCase):
+    """What the summary says about a selected suite."""
+
+    def test_a_file_name_cannot_break_the_summary_table(self) -> None:
+        """Whoever opens a pull request chooses its file names."""
+        selection = select_suites.select(["a|`b`\n\u00e9.py", "c.py"])
+
+        self.assertEqual(selection.service_reason, "`a\\|'b'\\n\\xe9.py` and 1 more")
+
+
 class RepositoryTestCase(unittest.TestCase):
     """A temporary Git repository to compare commits in."""
 
