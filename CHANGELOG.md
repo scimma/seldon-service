@@ -8,6 +8,8 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-31
+
 ### Fixed
 
 - The consumer no longer runs out of memory refreshing the forecast comparison
