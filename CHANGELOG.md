@@ -8,6 +8,20 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+### Added
+
+- Pull requests and `main` run the tests a change needs, and report one result,
+  `Tests passed`. A change to documents alone runs none. The README says what
+  runs when, and the release guide has a new step that runs every suite before
+  a tag.
+
+### Changed
+
+- The forecaster images install `seldon_core` from the public repository
+  `skai-institute/seldon`, at the same versions as before. Building them no
+  longer needs a GitHub token: `GH_BUILD_TOKEN` and the Actions secret
+  `SELDON_CORE_READ_TOKEN` are no longer used.
+
 ## [0.10.1] - 2026-12-31
 
 ### Fixed
