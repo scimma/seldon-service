@@ -37,19 +37,8 @@ fi
 APP_VERSION="${APP_VERSION:-$(git describe --tags --always 2>/dev/null || echo local)}"
 export APP_VERSION
 
-# The forecaster build reads seldon_core from a private repository through a
-# BuildKit secret. Take the token from the gh CLI only when the caller has not
-# set one, and never print it (call this before `set -x`).
-export_build_token() {
-  if [[ -z "${GH_BUILD_TOKEN}" ]]; then
-    GH_BUILD_TOKEN="$(gh auth token)"
-  fi
-  export GH_BUILD_TOKEN
-}
-
 case "$ACTION" in
   "up")
-    export_build_token
     set -x
     docker compose \
         ${COMPOSE_FILES} ${ENV_FILES} --profile ${PROFILE} \
@@ -83,9 +72,7 @@ case "$ACTION" in
     set -x
     docker compose \
         ${COMPOSE_FILES} ${ENV_FILES} --profile ${PROFILE} \
-        exec app bash -c ' \
-          coverage run manage.py test seldon.tests -v 2 && \
-          coverage report -i --omit=seldon/tests/*,seldon_project/*,manage.py'
+        exec app bash entrypoints/test-service.sh
     set +x
     ;;
   "worker-test")
@@ -102,15 +89,11 @@ case "$ACTION" in
         exit 1
         ;;
     esac
-    export_build_token
     set -x
     docker compose \
         ${COMPOSE_FILES} ${ENV_FILES} --profile ${PROFILE} \
-        run --rm --build "forecaster-seldon-${FORECASTER}" bash -c ' \
-          python manage.py test seldon.tests --pattern "test_forecast_worker*.py" -v 2 && \
-          python manage.py test seldon.tests.test_packaging -v 2 && \
-          (cd /opt/seldon/model && python -m pytest /opt/seldon/model/tests -v) && \
-          python -m seldon_model_contract.conformance "${SELDON_WORKER_PACKAGE}"'
+        run --rm --build "forecaster-seldon-${FORECASTER}" \
+        bash entrypoints/test-worker.sh
     set +x
     ;;
   *)
