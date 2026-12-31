@@ -344,17 +344,16 @@ under `packages/`. For a new release, its source goes into `packages/<name>/`
 and the image builds with that directory name as `MODEL_PACKAGE`:
 
 ```console
-$ GH_BUILD_TOKEN=$(gh auth token) docker buildx build --target worker \
+$ docker buildx build --target worker \
     --build-context packages=packages \
     --build-arg MODEL_PACKAGE=<name> \
-    --secret id=gh_token,env=GH_BUILD_TOKEN \
     -t seldon-forecaster-<name> app/
 ```
 
 The worker image holds the service code and exactly one model package, with
 its own pinned torch. The build records the wheel's sha256 in the image.
-(The `gh_token` secret is for the private `seldon_core` repository, which the
-reference package needs; the build requires it today.)
+The build also installs `seldon_core` from the public `skai-institute/seldon`
+repository, at the tag given by the `SELDON_CORE_REF` build argument.
 
 **The worker registers on start.** `python manage.py forecast_worker` loads
 the package named by `SELDON_WORKER_PACKAGE` (its entry-point name), registers

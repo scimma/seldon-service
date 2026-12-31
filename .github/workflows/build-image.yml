@@ -16,10 +16,6 @@ name: Build and publish images
 #                           ncsa-caps-rse/seldon-k8s-gitops scoped
 #                           read_registry AND write_registry; a push also
 #                           pulls, so write_registry alone fails at the tag
-#   SELDON_CORE_READ_TOKEN  a fine-grained GitHub token with read-only Contents
-#                           access to skai-institute/Transient-Foundation-Model
-#                           alone; the forecaster build installs seldon_core
-#                           from that private repository
 
 on:
   push:
@@ -84,12 +80,8 @@ jobs:
           build-contexts: packages=packages
           # Empty where the Dockerfile's defaults apply.
           build-args: ${{ matrix.build-args }}
-          # Only the worker target mounts this secret; the service target
-          # never reads it. BuildKit keeps it out of layers and logs.
-          secrets: |
-            gh_token=${{ secrets.SELDON_CORE_READ_TOKEN }}
           platforms: linux/amd64
-          # The forecaster images carry the SkAI team's private seldon_core code
+          # The forecaster images carry the SkAI team's seldon_core code
           # and trained checkpoints. They are built on every run but pushed only
           # once the maintainer sets the repository variable
           # PUBLISH_FORECASTER_IMAGE to "true", after that team agrees to
