@@ -1,0 +1,207 @@
+name: Tests
+
+# Runs the tests a change needs, on every pull request into main and on main
+# after each merge. .github/scripts/select_suites.py picks the suites from the
+# changed files and says why on the run's summary page:
+#
+# - only documents changed: none;
+# - any code changed: the service suite and the contract package's own tests;
+# - code a forecast worker may use changed: both forecasters' model-package
+#   suites as well.
+#
+# "Tests passed" is the one result to read. It is reported on every run, and it
+# fails unless every selected suite passed. Keep its name: people and tools look
+# for it.
+#
+# Pull requests come from forks, so nothing here may need a secret. Start a run
+# by hand to run every suite, as docs/guides/releasing.md asks before a release.
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+# A new push to a pull request replaces its older run. Every other run finishes.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  select:
+    name: Select suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      service: ${{ steps.select.outputs.service }}
+      models: ${{ steps.select.outputs.models }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # A push is compared with the commit before it, however far back.
+          fetch-depth: 0
+
+      - name: Test the selection rule
+        run: python3 -m unittest discover -s .github/scripts
+
+      - name: Select suites
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: python3 .github/scripts/select_suites.py
+
+  service:
+    name: Service and contract tests
+    needs: select
+    if: needs.select.outputs.service == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      db: &db
+        image: postgres:17
+        env:
+          POSTGRES_DB: seldon
+          POSTGRES_USER: seldon
+          POSTGRES_PASSWORD: seldon-tests-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready --username seldon"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Built as build-image.yml builds it, with the same cache scope, so a
+      # release reuses the layers tested here. Only main writes the cache.
+      - name: Build the image
+        uses: docker/build-push-action@v6
+        with:
+          context: app
+          file: app/Dockerfile
+          target: service
+          build-contexts: packages=packages
+          platforms: linux/amd64
+          load: true
+          tags: seldon-service:test
+          cache-from: type=gha,scope=service
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=service,mode=max,ignore-error=true' || '' }}
+
+      # No source is mounted over /app, so a file missing from the image fails.
+      - name: Service suite
+        run: >-
+          docker run --rm --network host
+          --env DATABASE_HOST=127.0.0.1
+          --env DATABASE_PORT=5432
+          --env DATABASE_NAME=seldon
+          --env DATABASE_USER=seldon
+          --env DATABASE_PASSWORD=seldon-tests-only
+          --env SELDON_PUBLIC_BASE_URL=http://localhost:8000
+          seldon-service:test
+          bash entrypoints/test-service.sh
+
+      # The image installs the contract package but not its tests.
+      - name: Contract package tests
+        if: ${{ !cancelled() }}
+        run: >-
+          docker run --rm --network none
+          --volume "$PWD/packages/seldon-model-contract:/contract:ro"
+          --workdir /contract
+          --env PYTHONDONTWRITEBYTECODE=1
+          seldon-service:test
+          python -m unittest discover -s tests -v
+
+  models:
+    name: Model package (${{ matrix.forecaster }})
+    needs: select
+    if: needs.select.outputs.models == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # Build arguments as in build-image.yml.
+        include:
+          - forecaster: reference
+            package: seldon-reference
+          - forecaster: modular
+            package: seldon-modular
+            build-args: |
+              MODEL_PACKAGE=seldon-modular-model
+              SELDON_CORE_REF=v1.3.0
+    services:
+      db: *db
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build the image
+        uses: docker/build-push-action@v6
+        with:
+          context: app
+          file: app/Dockerfile
+          target: worker
+          build-contexts: packages=packages
+          build-args: ${{ matrix.build-args }}
+          platforms: linux/amd64
+          load: true
+          tags: seldon-forecaster:test
+          cache-from: type=gha,scope=forecaster-${{ matrix.forecaster }}
+          cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,scope=forecaster-{0},mode=max,ignore-error=true', matrix.forecaster) || '' }}
+
+      - name: Model-package tests
+        run: >-
+          docker run --rm --network host
+          --env DATABASE_HOST=127.0.0.1
+          --env DATABASE_PORT=5432
+          --env DATABASE_NAME=seldon
+          --env DATABASE_USER=seldon
+          --env DATABASE_PASSWORD=seldon-tests-only
+          --env SELDON_PUBLIC_BASE_URL=http://localhost:8000
+          --env SELDON_WORKER_PACKAGE=${{ matrix.package }}
+          seldon-forecaster:test
+          bash entrypoints/test-worker.sh
+
+  result:
+    name: Tests passed
+    needs: [select, service, models]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check every selected suite
+        env:
+          SELECT_RESULT: ${{ needs.select.result }}
+          SERVICE_SELECTED: ${{ needs.select.outputs.service }}
+          SERVICE_RESULT: ${{ needs.service.result }}
+          MODELS_SELECTED: ${{ needs.select.outputs.models }}
+          MODELS_RESULT: ${{ needs.models.result }}
+        run: |
+          failed=0
+          check() {
+            echo "$1: selected=$2 result=$3"
+            case "$2/$3" in
+              true/success|false/skipped) ;;
+              *) echo "::error::$1 did not pass (selected=$2, result=$3)"; failed=1 ;;
+            esac
+          }
+          check "Suite selection" true "$SELECT_RESULT"
+          check "Service and contract tests" "$SERVICE_SELECTED" "$SERVICE_RESULT"
+          check "Model packages" "$MODELS_SELECTED" "$MODELS_RESULT"
+          exit "$failed"
