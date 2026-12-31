@@ -12,6 +12,7 @@ from unittest import mock
 
 from django.db import connection, connections
 from django.test import TestCase, TransactionTestCase
+from django.test.utils import CaptureQueriesContext
 
 from seldon.comparison import refresh
 from seldon.comparison.refresh import (
@@ -22,6 +23,7 @@ from seldon.comparison.refresh import (
 from seldon.intake.engine import process_delivery, sweep_pending
 from seldon.models import (
     ComparisonCount,
+    ComparisonFingerprint,
     ComparisonPair,
     ComparisonRow,
     ComparisonState,
@@ -102,6 +104,43 @@ class RefreshTests(TestCase):
 
         self.assertEqual(residuals(1), [(12, 0.0)])
         self.assertEqual(counted(), 1)
+
+    def test_packet_end_is_its_latest_point_whatever_the_order(self) -> None:
+        """Forecast 12's packet lists its last point, 61004, first. The
+        measurement at 61003 is not after it, so it stays with forecast 11."""
+        make_forecast(
+            1, 12, self.deployment, 61002.0, [61002.0, 61010.0], [110.0] * 2, [10.0] * 2
+        )
+        Product.objects.filter(claim__detection__dia_source_id=12).update(
+            light_curve={"points": [{"time": 61004.0}, {"band": "g"}, {"time": 61002}]}
+        )
+
+        refresh_all(NOW)
+
+        self.assertEqual(residuals(1), [(11, 1.0)])
+
+    def test_packet_without_points_ends_at_its_detection(self) -> None:
+        """Forecast 11's packet lists no points, in each form one can be
+        stored in; it then ends at its detection, 61000, and the measurement
+        at 61003 is still compared with it."""
+        for packet in ({}, {"points": []}, {"points": None}):
+            with self.subTest(packet=packet):
+                ComparisonFingerprint.objects.all().delete()
+                Product.objects.update(light_curve=packet)
+                refresh_all(NOW)
+                self.assertEqual(residuals(1), [(11, 1.0)])
+
+    def test_refresh_never_fetches_a_stored_packet(self) -> None:
+        """An object can have a thousand forecasts with over a thousand
+        points each; fetching their packets together ran the consumer out of
+        memory. The database reads the packets and returns only a time."""
+        with CaptureQueriesContext(connection) as queries:
+            refresh_all(NOW)
+
+        column = '"seldon_product"."light_curve"'
+        reading = [q["sql"] for q in queries if column in q["sql"]]
+        self.assertEqual(len(reading), 1)
+        self.assertNotIn(column, reading[0].replace(f"jsonb_path_query({column}", ""))
 
     def test_deleted_measurement_loses_its_row_and_count(self) -> None:
         """Deleting a compared point and refreshing removes its row and its

@@ -8,6 +8,13 @@ and publishes the images (see `docs/guides/releasing.md`).
 
 ## [Unreleased]
 
+### Fixed
+
+- The consumer no longer runs out of memory refreshing the forecast comparison
+  for an object with many forecasts and a long light curve. The refresh reads
+  each stored packet's end time in the database instead of loading every
+  packet.
+
 ## [0.10.0] - 2026-12-30
 
 ### Changed

@@ -147,22 +147,6 @@ class ComparedPair:
     newer_abs_error: float
 
 
-def packet_end(light_curve: dict[str, Any] | None, observed_mjd: float) -> float:
-    """Find when a forecast's input packet ends.
-
-    Args:
-        light_curve: The packet the package was given.
-        observed_mjd: The forecast detection's observation time, MJD TAI.
-
-    Returns:
-        The time of the packet's last point; the detection's own
-        observation time when the packet lists no points.
-    """
-    points = (light_curve or {}).get("points") or []
-    times = [point["time"] for point in points if "time" in point]
-    return max(times) if times else observed_mjd
-
-
 def grids(payload: dict[str, Any]) -> dict[str, tuple[list[float], ...]]:
     """Split a flux series into one time-ordered grid per LSST band, in nJy.
 
