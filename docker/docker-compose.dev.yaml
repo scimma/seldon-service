@@ -7,13 +7,6 @@ networks:
 volumes:
   db-data:
 
-# The private seldon_core repository is reached at build time through this
-# secret (forecaster images only). run/seldonctl exports GH_BUILD_TOKEN from
-# `gh auth token` when unset.
-secrets:
-  gh_token:
-    environment: GH_BUILD_TOKEN
-
 services:
 
   app:
@@ -74,8 +67,6 @@ services:
         packages: ../packages
       args:
         MODEL_PACKAGE: seldon-reference-model
-      secrets:
-        - gh_token
     cpus: ${SELDON_TORCH_THREADS:-1}
     environment:
       - "APP_VERSION=${APP_VERSION:-local}"

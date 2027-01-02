@@ -14,13 +14,11 @@
 # both. Directly:
 #   docker buildx build --target service --build-context packages=packages \
 #     -t seldon-service app/
-#   GH_BUILD_TOKEN=$(gh auth token) docker buildx build --target worker \
+#   docker buildx build --target worker \
 #     --build-context packages=packages \
 #     --build-arg MODEL_PACKAGE=seldon-reference-model \
-#     --secret id=gh_token,env=GH_BUILD_TOKEN \
 #     -t seldon-forecaster-reference app/
-# The private seldon_core repository is reached through that BuildKit secret,
-# never a build arg or a credential baked into a layer.
+# No build needs a token: seldon_core comes from a public repository.
 
 FROM python:3.13-slim AS base
 
@@ -53,15 +51,9 @@ RUN pip install --no-cache-dir "torch==${TORCH_VERSION}" \
     --index-url https://download.pytorch.org/whl/cpu \
     && pip install --no-cache-dir "lightning==${LIGHTNING_VERSION}"
 
-# The token reaches git through a URL rewrite held in this command's
-# environment only, so the URL pip prints in the build log carries no
-# credential and nothing is written to a file.
-RUN --mount=type=secret,id=gh_token,required=true \
-    GIT_CONFIG_COUNT=1 \
-    GIT_CONFIG_KEY_0="url.https://x-access-token:$(cat /run/secrets/gh_token)@github.com/skai-institute/.insteadOf" \
-    GIT_CONFIG_VALUE_0="https://github.com/skai-institute/" \
-    pip install --no-cache-dir \
-    "seldon_core @ git+https://github.com/skai-institute/Transient-Foundation-Model.git@${SELDON_CORE_REF}"
+# Always by repository URL: the seldon-core on PyPI is an unrelated project.
+RUN pip install --no-cache-dir \
+    "seldon_core @ git+https://github.com/skai-institute/seldon.git@${SELDON_CORE_REF}"
 
 # Install the model package from its wheel and record the wheel's sha256: the
 # worker registers its deployment under that digest. The package's own tests

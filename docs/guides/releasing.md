@@ -15,9 +15,9 @@ Each gets the tags `<major>.<minor>.<patch>`, `<major>.<minor>`, and
 gitops repository's `values-dev.yaml`; see that repository's
 `docs/releasing.md`.
 
-## One-time setup: the three Actions secrets
+## One-time setup: the two Actions secrets
 
-The workflow needs three repository secrets on `scimma/seldon-service`. Setting
+The workflow needs two repository secrets on `scimma/seldon-service`. Setting
 them needs admin rights on the repository.
 
 1. **GitLab deploy token.** In GitLab, open `ncsa-caps-rse/seldon-k8s-gitops`,
@@ -34,13 +34,7 @@ them needs admin rights on the repository.
    tag write fails with `insufficient_scope: authorization failed` (from
    buildx) or `denied: requested access to the resource is denied` (from
    `docker push`).
-2. **seldon_core read token.** In GitHub, open Settings > Developer settings >
-   Fine-grained tokens > Generate new token. Resource owner:
-   `skai-institute`. Repository access: only
-   `skai-institute/Transient-Foundation-Model`. Permissions: Contents,
-   read-only, and nothing else. An organization may require an owner to
-   approve the token before it works.
-3. **Store them.** From a checkout of `scimma/seldon-service`, with `gh` logged
+2. **Store them.** From a checkout of `scimma/seldon-service`, with `gh` logged
    in as an account with admin rights on it:
 
    ```console
@@ -48,11 +42,9 @@ them needs admin rights on the repository.
    ? Paste your secret: ****
    ✓ Set Actions secret GITLAB_REGISTRY_USER for scimma/seldon-service
    $ gh secret set GITLAB_REGISTRY_TOKEN --repo scimma/seldon-service
-   $ gh secret set SELDON_CORE_READ_TOKEN --repo scimma/seldon-service
    $ gh secret list --repo scimma/seldon-service
    GITLAB_REGISTRY_TOKEN   ...
    GITLAB_REGISTRY_USER    ...
-   SELDON_CORE_READ_TOKEN  ...
    ```
 
    `gh secret set` reads the value from the prompt, so it never lands in your
@@ -63,9 +55,9 @@ visibility, and the cluster pulls anonymously.
 
 ## Publishing the forecaster images
 
-Each forecaster image contains `seldon_core`, which the SkAI team keeps in a
-private repository, and a trained checkpoint. The workflow always builds it,
-but pushes it only when the repository variable `PUBLISH_FORECASTER_IMAGE` is
+Each forecaster image contains the SkAI team's `seldon_core` library, which is
+public under the BSD 3-Clause license, and a trained checkpoint. The workflow
+always builds it, but pushes it only when the repository variable `PUBLISH_FORECASTER_IMAGE` is
 `true`. Until then every run publishes the service image alone. Set the
 variable only after the SkAI team has agreed to a public forecaster image:
 
@@ -93,18 +85,35 @@ $ docker pull registry.gitlab.com/ncsa-caps-rse/seldon-k8s-gitops/service:sha-<s
 
 1. On `main`, move the `[Unreleased]` entries in `CHANGELOG.md` under a new
    `## [<version>] - <YYYY-MM-DD>` heading, and merge that change.
-2. Tag the merge commit and push the tag:
+2. Run every test suite on the commit you will tag. Changes run only the
+   suites they need, so the last run on `main` may have skipped some, and a
+   failing suite does not stop a merge or a tag. A run started by hand runs them
+   all. The first two commands must print the same commit:
 
    ```console
    $ cd seldon-service
    $ git switch main && git pull --ff-only upstream main
+   $ git rev-parse HEAD
+   $ gh api repos/scimma/seldon-service/commits/main --jq .sha
+   $ gh workflow run tests.yml --repo scimma/seldon-service --ref main
+   $ gh run list --repo scimma/seldon-service --workflow tests.yml \
+       --event workflow_dispatch --limit 1 --json databaseId,headSha,status
+   [{"databaseId":<run id>,"headSha":"<the same commit>","status":"in_progress"}]
+   $ gh run watch <run id> --repo scimma/seldon-service --exit-status
+   ```
+
+   The new run can take a few seconds to appear in the list. Go on only when
+   its `headSha` is the commit above and `Tests passed` is green.
+3. Tag that commit and push the tag:
+
+   ```console
    $ git tag -a v<version> -m "v<version>"
    $ git push upstream v<version>
    ```
 
-3. Watch the workflow: `gh run list --repo scimma/seldon-service --workflow
+4. Watch the workflow: `gh run list --repo scimma/seldon-service --workflow
    build-image.yml --limit 1`. All three matrix jobs must finish green.
-4. Pull each image by its new tag, as above, to confirm it is public.
+5. Pull each image by its new tag, as above, to confirm it is public.
 
 A release that changes a model package's version needs its heads enabled
 after the new forecaster first registers (`model_heads enable`); the gitops

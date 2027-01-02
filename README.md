@@ -77,34 +77,58 @@ builds from `app/` with `packages/` as the named build context `packages`:
   `python manage.py forecast_worker`, and the wheel's sha256 that the worker
   registers under is recorded in the image.
 
-The worker image installs `seldon_core` from a private GitHub repository, so
-building it needs a GitHub token with read access to it. The token is passed
-as a BuildKit secret and is not stored in any image layer. The service image
-needs no token.
+The worker image installs `seldon_core` from its public GitHub repository,
+[skai-institute/seldon](https://github.com/skai-institute/seldon). No build
+needs a token.
 
 The development profile builds and starts the stack in one step:
 
 ```console
-$ run/seldonctl slim_dev up           # build and start; reads the token from `gh auth token`
+$ run/seldonctl slim_dev up           # build and start
 $ run/seldonctl slim_dev logs         # follow the app, consumer, and forecaster logs
 $ run/seldonctl slim_dev test         # run the service test suite in the running app container
 $ run/seldonctl slim_dev worker-test  # model-package tests, one-off container (add modular for that forecaster)
 $ run/seldonctl slim_dev down         # stop
 ```
 
-`up` uses `GH_BUILD_TOKEN` if it is set, and otherwise takes the token from
-the `gh` CLI, so you need to be logged in with `gh auth login` first. To build
-each image without compose:
+To build each image without compose:
 
 ```console
 $ docker buildx build --target service --build-context packages=packages \
     -t seldon-service app/
-$ GH_BUILD_TOKEN=$(gh auth token) docker buildx build --target worker \
+$ docker buildx build --target worker \
     --build-context packages=packages \
     --build-arg MODEL_PACKAGE=seldon-reference-model \
-    --secret id=gh_token,env=GH_BUILD_TOKEN \
     -t seldon-forecaster-reference app/
 ```
+
+## Tests on GitHub
+
+`.github/workflows/tests.yml` runs on every pull request into `main` and on
+`main` after each merge. It runs only the suites a change needs:
+
+| What changed | What runs |
+|---|---|
+| Only documents: Markdown outside `packages/` | nothing |
+| Any other file | the service suite and the contract package's tests |
+| Any file a forecast worker may use | those, and both forecasters' model-package tests |
+
+Read the check named `Tests passed`: it is reported on every run and is green
+only when every suite that was needed passed. It reports; it does not block a
+merge. The run's summary page says which suites ran and why.
+
+Files count as used by a worker unless they are listed in
+`app/seldon/tests/worker_unused_paths.py`. The tests run inside the images built
+from the change, with the same scripts `run/seldonctl` uses. The contract
+package's tests have no `run/seldonctl` action; run them in the service image:
+
+```console
+$ docker run --rm --volume "$PWD/packages/seldon-model-contract:/contract:ro" \
+    --workdir /contract --env PYTHONDONTWRITEBYTECODE=1 \
+    seldon-service:latest python -m unittest discover -s tests
+```
+
+## Releases
 
 Release images are built by CI, not by hand: a `v*.*.*` tag publishes both
 images to the GitLab registry that the Kubernetes deployment pulls from. See
