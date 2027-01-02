@@ -1,10 +1,14 @@
-"""Messages from the service's own Lasair filter, in full-alert mode.
+"""Messages from the service's own Lasair filter, with a light curve.
 
 Each Kafka message is one JSON object: the filter's selected columns at top
 level (``diaObjectId``, Sherlock's ``classification``, ``latestR``, ...) and
-the full alert under ``alert``. No detection is named as the trigger; it is
-the latest entry of ``alert.diaSourcesList``, and the other entries are its
-history. ``alert.diaForcedSourcesList`` (forced photometry) is left out.
+the light curve under ``alert``, as either the full alert or Lasair's lite
+light curve. No detection is named as the trigger; it is the latest entry of
+``alert.diaSourcesList``, and the other entries are its history.
+``alert.diaForcedSourcesList`` (forced photometry) is left out.
+
+Once the filter has sent its daily byte quota, Lasair drops further alerts
+and sends ``{"lasair_error": "your quota is exceeded", ...}`` instead.
 
 The SN-like signal is Sherlock's categorical host-context class: ``SN`` or
 ``NT`` scores 1.0 and any other class 0.0.
@@ -15,7 +19,11 @@ from collections.abc import Mapping
 from typing import Any
 
 from seldon.domain.intake.delivery import Delivery
-from seldon.infrastructure.brokers.base import MissingFieldError, ParseContext
+from seldon.infrastructure.brokers.base import (
+    BrokerNoticeError,
+    MissingFieldError,
+    ParseContext,
+)
 from seldon.infrastructure.brokers.parsers import (
     dia_source_point,
     field,
@@ -74,9 +82,15 @@ def parse(message: Mapping[str, Any], context: ParseContext) -> Delivery:
         The delivery.
 
     Raises:
+        BrokerNoticeError: If Lasair sent an error message, not an alert.
         MissingFieldError: If a field the delivery needs is absent, including
             an empty ``alert.diaSourcesList``.
     """
+    if "lasair_error" in message:
+        error = str(message["lasair_error"])
+        if "quota" in error:
+            raise BrokerNoticeError("over daily quota")
+        raise BrokerNoticeError(f"broker error: {error}")
     classification = str(field(message, "classification"))
     sources = field(message, "alert.diaSourcesList")
     if not sources:

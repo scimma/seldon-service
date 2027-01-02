@@ -21,6 +21,15 @@ and publishes the images (see `docs/guides/releasing.md`).
   `skai-institute/seldon`, at the same versions as before. Building them no
   longer needs a GitHub token: `GH_BUILD_TOKEN` and the Actions secret
   `SELDON_CORE_READ_TOKEN` are no longer used.
+- The consumer guide says to save the Lasair filter with the lite light curve.
+  Full alerts pass Lasair's daily limit of 100 MB on most nights, and Lasair
+  drops every alert after that.
+
+### Fixed
+
+- A Lasair message saying the filter is over its daily quota is recorded as an
+  intake skip with the reason `over daily quota`. It was recorded as
+  `missing classification`, which hid that alerts were being dropped.
 
 ## [0.10.1] - 2026-12-31
 
