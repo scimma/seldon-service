@@ -104,6 +104,13 @@ class MissingFieldError(Exception):
         self.field = field
 
 
+class BrokerNoticeError(Exception):
+    """The broker sent a notice of its own where an alert was expected.
+
+    The exception's text is the intake-skip reason.
+    """
+
+
 @dataclass(frozen=True)
 class Polled:
     """One polled alert: a delivery or an intake skip, and how to ack it.

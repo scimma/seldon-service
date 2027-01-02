@@ -4,7 +4,7 @@ date: 2026-11-13
 module: broker-intake
 problem_type: data-contract
 tags: [lsst, rubin, brokers, fink, lasair, babamul, kafka, zero-point, latency, partitions]
-last_updated: 2026-12-22
+last_updated: 2027-01-02
 ---
 
 # LSST broker alerts - what Fink, Lasair, and Babamul actually carry
@@ -67,7 +67,7 @@ Intake drops forced photometry from all three brokers: Fink's `prvDiaForcedSourc
 - **Bands:** `i`, `z` and `r` were seen; the names are plain lower-case letters.
 - **Message size:** a median of 115 KB in the probe sample, because each message carries three image cutouts. *Corrected:* over two nights, 3,157 messages averaged about 187 KB.
 
-### Lasair (service filter, full-alert mode)
+### Lasair (service filter)
 
 - **Transport:** Kafka at `lasair-lsst-kafka.lsst.ac.uk:9092`, JSON, no credentials. The group ID is any string.
 - **Filter:**
@@ -78,7 +78,13 @@ Intake drops forced photometry from all three brokers: Fink's `prvDiaForcedSourc
   - `alert.diaSourcesList`: full diaSources with `diaSourceId` and `reliability`.
   - `alert.diaForcedSourcesList`: carries `diaForcedSourceId`.
   - Lasair names the declination `decl`, not `dec`.
-- **Lite mode:** Lasair's lite-lightcurve mode drops all point identifiers and must not be used.
+- **Lite mode:** use it. *Corrected on 2027-01-02:* it used to drop all point identifiers, but Lasair's source has sent `diaSourceId` and `diaForcedSourceId` in it since 2026-12-03 (`lightcurve_lite` in [`pipeline/filter/util.py`](https://github.com/lsst-uk/lasair-lsst/blob/main/pipeline/filter/util.py)). Each `diaSourcesList` entry carries every field the parser reads, in about 180 bytes instead of 2,900 in the recorded alerts. Not yet seen on the live stream.
+- **Daily quota:** each filter may send 100,000,000 bytes a day.
+  - Past it, Lasair drops the alerts for good and sends `{"lasair_error": "your quota is exceeded", ...}` in their place.
+  - In full-alert mode the service's filter passed the quota on 18 of the 20 days it delivered alerts from 2026-12-08 to 2027-01-02. On 2027-01-02 it sent 1,470 alerts, about 71 KB each, and lost 2,530.
+  - Skips recorded before this correction call these messages `missing classification`.
+  - The messages count as Lasair activity, so the broker-silence alert does not fire while they arrive.
+  - By Lasair's source, the day's count restarts four hours before its server's midnight (20:00 UTC if that clock is UTC).
 - **Triggering detection:** none is named. It is the latest entry of `diaSourcesList`.
 
 ### Babamul (all `babamul.lsst.*` topics)

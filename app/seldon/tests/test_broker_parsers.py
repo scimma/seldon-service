@@ -17,7 +17,11 @@ import fastavro
 from django.test import SimpleTestCase
 
 from seldon.domain.intake.delivery import BrokerRole, Delivery
-from seldon.infrastructure.brokers.base import IntakeSkipReport, ParseContext
+from seldon.infrastructure.brokers.base import (
+    MAX_REASON_LENGTH,
+    IntakeSkipReport,
+    ParseContext,
+)
 from seldon.infrastructure.brokers.parsers import babamul as babamul_parser
 from seldon.infrastructure.brokers.parsers import fink as fink_parser
 from seldon.infrastructure.brokers.parsers import parse_alert
@@ -27,6 +31,17 @@ RECEIVED = datetime(2026, 11, 13, 1, 0, tzinfo=timezone.utc)
 
 #: Seconds TAI was ahead of UTC on the night the alerts were recorded.
 TAI_MINUS_UTC_SECONDS = 37
+
+#: What each ``diaSourcesList`` entry carries in Lasair's lite light curve,
+#: from ``lightcurve_lite`` in Lasair's ``pipeline/filter/util.py``.
+LASAIR_LITE_FIELDS = (
+    "diaSourceId",
+    "psfFlux",
+    "psfFluxErr",
+    "midpointMjdTai",
+    "band",
+    "reliability",
+)
 
 
 def _context(message: dict[str, Any], broker: str, role: BrokerRole) -> ParseContext:
@@ -226,6 +241,56 @@ class LasairParserTests(SimpleTestCase):
         )
         self.assertIsInstance(outcome, IntakeSkipReport)
         self.assertIn("classification", outcome.reason)
+
+    def test_quota_message_is_named_as_over_quota(self) -> None:
+        """Past the filter's daily byte quota Lasair sends a short error
+        message in place of the alerts. The skip says so, rather than naming
+        a field the message was never going to carry."""
+        outcome = parse_alert(
+            "lasair",
+            {
+                "lasair_error": "your quota is exceeded",
+                "byte_quota": 100000000,
+                "bytes_produced": 104246000,
+            },
+            _context(lasair.ALERTS[0], "lasair", BrokerRole.QUALIFYING),
+        )
+        self.assertIsInstance(outcome, IntakeSkipReport)
+        self.assertEqual(outcome.reason, "over daily quota")
+
+    def test_other_lasair_error_keeps_its_text(self) -> None:
+        """Any other error message from Lasair is skipped under its own text,
+        cut to the length a skip reason holds."""
+        for text in ("filter is disabled", "x" * 200):
+            with self.subTest(text=text):
+                outcome = parse_alert(
+                    "lasair",
+                    {"lasair_error": text},
+                    _context(lasair.ALERTS[0], "lasair", BrokerRole.QUALIFYING),
+                )
+                self.assertIsInstance(outcome, IntakeSkipReport)
+                self.assertEqual(
+                    outcome.reason, f"broker error: {text}"[:MAX_REASON_LENGTH]
+                )
+
+    def test_lite_light_curve_gives_the_same_delivery(self) -> None:
+        """A message cut down to the fields Lasair's lite light curve carries
+        parses to the same delivery as the full alert."""
+        for message in lasair.ALERTS:
+            full = message["alert"]
+            lite = copy.deepcopy(full)
+            lite["alert"] = {
+                "diaSourcesList": [
+                    {name: source[name] for name in LASAIR_LITE_FIELDS}
+                    for source in full["alert"]["diaSourcesList"]
+                ],
+                "diaForcedSourcesList": [],
+            }
+            context = _context(message, "lasair", BrokerRole.QUALIFYING)
+            with self.subTest(dia_object_id=full["diaObjectId"]):
+                delivery = parse_alert("lasair", lite, context)
+                self.assertIsInstance(delivery, Delivery)
+                self.assertEqual(delivery, parse_alert("lasair", full, context))
 
 
 class BabamulParserTests(SimpleTestCase):

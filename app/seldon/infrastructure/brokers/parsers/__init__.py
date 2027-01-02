@@ -4,7 +4,8 @@ Each parser module offers:
 
 - ``decode(key, value)``: the decoded alerts one Kafka message carries;
 - ``parse(alert, context)``: the delivery, raising ``MissingFieldError``
-  when the alert lacks a field the delivery needs;
+  when the alert lacks a field the delivery needs, or ``BrokerNoticeError``
+  when the message is the broker's own notice and not an alert;
 - ``identify(alert)``: the alert's identifier for an intake skip.
 
 ``parse_alert`` turns a parser failure into an intake skip, so a malformed
@@ -20,6 +21,7 @@ from typing import Any
 from seldon.domain.intake.delivery import Delivery, Point
 from seldon.infrastructure.brokers.base import (
     MAX_REASON_LENGTH,
+    BrokerNoticeError,
     IntakeSkipReport,
     MissingFieldError,
     ParseContext,
@@ -232,8 +234,8 @@ def parse_alert(
     parser = parser_for(broker)
     try:
         return parser.parse(alert, context)
-    except MissingFieldError as missing:
-        reason = str(missing)
+    except (MissingFieldError, BrokerNoticeError) as unusable:
+        reason = str(unusable)
     except (
         TypeError,
         ValueError,

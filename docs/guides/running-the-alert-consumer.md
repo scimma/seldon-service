@@ -47,7 +47,9 @@ The findings behind these choices are in
 - **Credentials:** you need credentials for each broker you enable.
   - **Fink:** register at https://forms.gle/2td4jysT4e9pkf889. Fink's reply gives a username, a group ID, and a bootstrap server.
   - **Babamul:** a Babamul account's Kafka username and password.
-  - **Lasair:** no Kafka credentials. You need the topic of a filter you own on https://lasair.lsst.ac.uk, saved in full-alert mode. Lite mode drops the identifiers intake needs.
+  - **Lasair:** no Kafka credentials. You need the topic of a filter you own on https://lasair.lsst.ac.uk, saved with the notification "kafka stream with lite lightcurve".
+    - **Why lite:** Lasair lets each filter send 100 MB a day and drops every alert past that. Full alerts pass the limit on most nights; the two recorded in our tests are 12 to 13 times larger than their lite form.
+    - **Over the limit:** the consumer records Lasair's notice as an intake skip with the reason `over daily quota`. The filter's page on Lasair shows how many alerts were rejected that day.
 
 ## Where the credentials go
 
